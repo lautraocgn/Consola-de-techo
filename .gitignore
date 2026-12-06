@@ -1,0 +1,12 @@
+# Compilaciones de Arduino IDE / arduino-cli / PlatformIO
+build/
+*.bin
+*.elf
+*.map
+.pio/
+.vscode/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini

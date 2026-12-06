@@ -35,6 +35,7 @@ extern bool preferenciasDisponibles;
 //    una puerta sin contacto lo convierte en bloqueo válido (cierra ciclo y cuenta).
 //  - El botón de pantalla no reabre el ciclo (sin bienvenida con el ciclo cerrado; el sleep llega igual).
 //  - Tiempos de luces por defecto definitivos (30 s, 10 s, 5 min, 30 s, 30 s).
+//  - Contacto y luces del vehículo activos en HIGH (+12 V directos al PIO del DS2413).
 // Cambios v0.9.5 (base v0.9.4 DEEP, sin modificar; esto es una copia nueva):
 //  - Ciclo de utilización: empieza con desbloqueo (o arranque) y termina con bloqueo.
 //  - La bienvenida solo se muestra en el primer encendido de pantalla de cada ciclo.
@@ -128,10 +129,11 @@ void guardarAmbientePendiente(bool forzar) {
 }
 
 // Polaridad de cada entrada de los DS2413 (true = activa cuando el PIO está en LOW).
-// Los PIO son drenador abierto: cada uno necesita pull-up externo (10 kΩ a 3,3 V).
-// Con opto (contacto, luces, bloqueo) o diodo (puerta, activa por GND) el PIO baja a LOW cuando la señal está activa.
-static constexpr bool DS2413_CONTACTO_ACTIVO_BAJO = true; // Módulo 1 PIOA
-static constexpr bool DS2413_LUCES_ACTIVAS_BAJO = true;   // Módulo 1 PIOB
+// Contacto y luces: los +12 V del vehículo entran directos al PIO (admite hasta 28 V) -> activas en HIGH.
+//   Esos dos PIO NO llevan pull-up a 3,3 V (los 12 V volverían al 3,3 V); con la señal ausente deben quedar en GND.
+// Puerta (activa por GND) y bloqueo: PIO a LOW cuando la señal está activa, con pull-up externo.
+static constexpr bool DS2413_CONTACTO_ACTIVO_BAJO = false; // Módulo 1 PIOA: HIGH (+12 V) = contacto ON
+static constexpr bool DS2413_LUCES_ACTIVAS_BAJO = false;   // Módulo 1 PIOB: HIGH (+12 V) = luces ON
 static constexpr bool DS2413_PUERTA_ACTIVA_BAJO = true;   // Módulo 2 PIOA (LOW = puerta abierta)
 static constexpr bool DS2413_BLOQUEO_ACTIVO_BAJO = true;  // Módulo 2 PIOB
 

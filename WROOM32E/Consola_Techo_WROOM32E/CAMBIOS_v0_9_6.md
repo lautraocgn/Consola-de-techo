@@ -19,3 +19,8 @@ Lógica completa: `docs/Logica_funcionamiento_Consola_Techo_v0_9_5.md` (decision
 4. Contacto ON + bloqueo → `Bloqueo con contacto activo...`. Quitar contacto → no cuenta. Abrir y cerrar puerta → `CICLO cerrado` y `Deep Sleep en 60 s (puerta cerrada)`.
 5. Durante la cuenta, botón de pantalla → se enciende sin bienvenida; duerme igual al terminar.
 6. Desbloqueo durante la cuenta → `Cuenta a Deep Sleep cancelada: desbloqueo`; cerrar puertas ya no la rearma.
+
+## Corrección de polaridad (06/12/2026)
+- **Contacto** (M1 PIOA) y **luces del vehículo** (M1 PIOB) pasan a ser **activos en HIGH**: los +12 V entran directos al PIO del DS2413 (admite hasta 28 V). `DS2413_CONTACTO_ACTIVO_BAJO` y `DS2413_LUCES_ACTIVAS_BAJO` = `false`.
+- Hardware: esos dos PIO no deben llevar pull-up a 3,3 V. Con la señal ausente tienen que quedar en GND (resistencia a GND si la línea del vehículo queda al aire).
+- Puerta y bloqueo siguen activos en LOW.

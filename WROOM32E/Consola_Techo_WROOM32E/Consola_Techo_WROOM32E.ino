@@ -20,18 +20,30 @@
 #include <esp_sleep.h>
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
-#include <OneWire.h> // Paul Stoffregen, para el DS2413 (contacto + luces del vehículo)
+#include <OneWire.h> // Paul Stoffregen, para los dos DS2413 (contacto, luces, puerta, bloqueo)
+#include <esp_timer.h>   // v0.9.4: medir cuánto tiempo duerme el Light Sleep
+#include <esp_bt.h>      // v0.9.4: apagar el controlador BT antes del Light Sleep (opcional)
+#include <esp_bt_main.h> // v0.9.4: apagar Bluedroid antes del Light Sleep (opcional)
 
 // Declaraciones anticipadas de NVS usadas por funciones anteriores a su definición.
 extern Preferences preferencias;
 extern bool preferenciasDisponibles;
 // ==================================================
-// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.3 DEEP SLEEP CONFIGURABLE + DS2413
+// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.4 LIGHT SLEEP (PRUEBA) + DEEP SLEEP + DS2413
+// Cambios v0.9.4 (base v0.9.3, sin modificar; esto es una copia nueva):
+//  - Modo de reposo elegible: Light Sleep (por defecto en esta versión) o Deep Sleep.
+//    BLE: SLEEP_MODE,LIGHT | SLEEP_MODE,DEEP | SLEEP_MODE_GET (NVS "slpModo").
+//  - Light Sleep: wake por GPIO32 LOW (wake GPIO de nivel), el programa continúa donde estaba.
+//  - SLEEP_NOW (dormir ya, para medir consumo) y SLEEP_STATS (veces, causa y duración del último).
+//  - Las órdenes también se pueden escribir en el monitor serie (115200, fin de línea LF).
+//  - Antes de dormir: pantalla NV3007 en DISPOFF + SLPIN, retroiluminación y luces a 0 con hold.
 // Cambios v0.9.3 (base v0.9.2):
 //  - Bloqueo y desbloqueo en entradas digitales separadas (antes: un solo hilo ADC en GPIO32).
-//  - Desbloqueo en GPIO32 (RTC_GPIO9) = fuente de wake EXT0 desde Deep Sleep.
-//  - Bloqueo en GPIO39 (solo entrada, pull-up externo).
-//  - Contacto y luces del vehículo leídos por un DS2413 (1-Wire) en GPIO15; GPIO2 queda libre.
+//  - Desbloqueo en GPIO32 (RTC_GPIO9) = única entrada directa y fuente de wake EXT0 desde Deep Sleep.
+//  - Dos DS2413 en un único bus 1-Wire en GPIO33, identificados por su ROM de 64 bits:
+//      Módulo 1: PIOA = contacto, PIOB = luces del vehículo
+//      Módulo 2: PIOA = puerta,   PIOB = bloqueo
+//  - GPIO2, GPIO15 y GPIO39 quedan libres.
 //  - Tiempo de inactividad antes de Deep Sleep configurable por BLE (SLEEP_TIMEOUT_MIN) y guardado en NVS.
 // Pantalla NV3007: 428 x 142; composición completa de borde a borde
 // Fondo estático; refresco por regiones solo cuando cambian los datos
@@ -74,30 +86,47 @@ static constexpr uint8_t PIN_BATTERY_ADC = 35;         // G35; solo entrada
 static constexpr uint8_t PIN_BUTTONS_DISPLAY_ADC = 36; // SVP; solo entrada
 
 // Entradas del vehículo (v0.9.3)
-// Bloqueo y desbloqueo llegan por dos vías optoacopladas independientes, activas en LOW,
-// con pull-up EXTERNO a 3,3 V. Solo el desbloqueo despierta al ESP32 (EXT0, GPIO RTC).
+// Desbloqueo: vía optoacoplada directa a GPIO32, activa en LOW, pull-up EXTERNO a 3,3 V.
+// Es la única señal que despierta al ESP32 (EXT0, GPIO RTC).
 static constexpr uint8_t PIN_UNLOCK = 32;         // G32 = RTC_GPIO9; desbloqueo + wake EXT0
 static constexpr uint8_t PIN_UNLOCK_WAKE = PIN_UNLOCK;
-static constexpr uint8_t PIN_LOCK = 39;           // SVN = GPIO39; solo entrada, sin pull interno
-static constexpr uint8_t PIN_DOOR = 33;          // G33; activa por GND; no despierta de Deep Sleep
-static constexpr uint8_t PIN_ONEWIRE_DS2413 = 15; // G15; bus 1-Wire con pull-up 4,7 kΩ a 3,3 V (compatible con strapping)
-// GPIO2 queda LIBRE en v0.9.3 (el contacto pasa al DS2413).
-static constexpr uint8_t PIN_LED_AMBIENTE = 1; // G1/TXD0: LED rojo de palanca, PWM tras completar el arranque.
-static constexpr uint8_t NIVEL_PUERTA_ABIERTA = LOW;
 static constexpr uint8_t NIVEL_DESBLOQUEO_ACTIVO = LOW; // Salida del opto tira a GND durante el pulso
-static constexpr uint8_t NIVEL_BLOQUEO_ACTIVO = LOW;
+// Bus 1-Wire con dos DS2413: pull-up de 4,7 kΩ a 3,3 V en GPIO33.
+static constexpr uint8_t PIN_ONEWIRE_DS2413 = 33; // G33 (antes: puerta directa)
+// GPIO2, GPIO15 y GPIO39 quedan LIBRES en v0.9.3.
+static constexpr uint8_t PIN_LED_AMBIENTE = 1; // G1/TXD0: LED rojo de palanca, PWM tras completar el arranque.
+bool ledAmbientePWM = false;   // true cuando GPIO1 es PWM del LED ambiente
+uint8_t pwmAmbienteActual = 0; // último valor de AMBIENT_PWM, para restaurarlo al despertar
+// Antirrebote genérico de una entrada digital (bloqueo/desbloqueo).
+// Tiene que estar antes de la primera función: el IDE de Arduino declara ahí todas las funciones.
+struct EntradaFiltrada {
+  bool estable;
+  bool candidata;
+  uint32_t inicioCandidata;
+};
 
-// DS2413: PIOA = contacto/ignición, PIOB = luces del vehículo.
-// Los PIO del DS2413 son drenador abierto: cada uno necesita pull-up externo (10 kΩ a 3,3 V)
-// y el opto tira a GND cuando hay +12 V. Por eso ambos son activos en LOW.
-static constexpr bool DS2413_CONTACTO_ACTIVO_BAJO = true;
-static constexpr bool DS2413_LUCES_ACTIVAS_BAJO = true;
+bool ambPwmPendienteGuardar = false;
+uint32_t ambPwmUltimoCambioMs = 0;
+// Guarda el LED ambiente en NVS solo cuando el deslizador lleva 2 s quieto (o ya, si forzar).
+void guardarAmbientePendiente(bool forzar) {
+  if (!ambPwmPendienteGuardar) return;
+  if (!forzar && millis() - ambPwmUltimoCambioMs < 2000) return;
+  if (preferenciasDisponibles) preferencias.putUChar("ambPwm", pwmAmbienteActual);
+  ambPwmPendienteGuardar = false;
+}
+
+// Polaridad de cada entrada de los DS2413 (true = activa cuando el PIO está en LOW).
+// Los PIO son drenador abierto: cada uno necesita pull-up externo (10 kΩ a 3,3 V).
+// Con opto (contacto, luces, bloqueo) o diodo (puerta, activa por GND) el PIO baja a LOW cuando la señal está activa.
+static constexpr bool DS2413_CONTACTO_ACTIVO_BAJO = true; // Módulo 1 PIOA
+static constexpr bool DS2413_LUCES_ACTIVAS_BAJO = true;   // Módulo 1 PIOB
+static constexpr bool DS2413_PUERTA_ACTIVA_BAJO = true;   // Módulo 2 PIOA (LOW = puerta abierta)
+static constexpr bool DS2413_BLOQUEO_ACTIVO_BAJO = true;  // Módulo 2 PIOB
 
 // GPIO1/TXD0: diagnóstico serie durante el arranque; después se reutiliza como PWM del LED ambiente.
 
 // GPIO6–GPIO11: reservados por la memoria flash interna. NO UTILIZAR.
 // GPIO34/35/36/39 son solo entrada y no disponen de pull-up/pull-down internos.
-// GPIO15 (strapping) lleva el bus 1-Wire con pull-up: nivel alto en el arranque, compatible.
 // Ninguna señal del vehículo va directa al ESP32.
 
 // Alias conservados para no alterar el resto del firmware v0.3
@@ -143,13 +172,31 @@ static constexpr uint8_t PWM_RESOLUCION_LUCES = 8; // Resolucion en bits de la r
 static constexpr uint32_t DEBOUNCE_ENTRADAS_VEHICULO_MS = 40; // Filtro temporal para evitar cambios falsos en las entradas del vehiculo.
 static constexpr uint32_t INTERVALO_DIAGNOSTICO_ENTRADAS_MS = 1000; // Intervalo entre mensajes de diagnostico de entradas del vehiculo.
 static constexpr uint32_t DEBOUNCE_CIERRE_MS = 50; // >= debounce puerta/contacto para resolver prioridades simultaneas
-static constexpr uint32_t INTERVALO_LECTURA_DS2413_MS = 25; // Sondeo del DS2413 (una lectura dura ~2,5 ms)
+static constexpr uint32_t INTERVALO_LECTURA_DS2413_MS = 15; // Se lee un módulo cada 15 ms, alternando (cada módulo cada 30 ms; una lectura ~7 ms)
 
 // Deep Sleep: tiempo de inactividad configurable desde LTR Connect (SLEEP_TIMEOUT_MIN,<minutos>).
 // Solo puerta y contacto reinician el contador (apartado 10.1). Valor guardado en NVS ("slpMin").
 static constexpr uint32_t DEFAULT_DEEP_SLEEP_MIN = 48UL * 60UL; // 48 h
 static constexpr uint32_t MIN_DEEP_SLEEP_MIN = 1;               // 1 minuto (útil para pruebas)
 static constexpr uint32_t MAX_DEEP_SLEEP_MIN = 7UL * 24UL * 60UL; // 7 días (cabe en millis() sin desbordar)
+
+// Light Sleep (v0.9.4, PRUEBA). El mismo tiempo de inactividad (slpMin) vale para los dos modos.
+// Modo guardado en NVS ("slpModo"): 0 = Deep Sleep, 1 = Light Sleep.
+static constexpr uint8_t MODO_SLEEP_DEEP = 0;
+static constexpr uint8_t MODO_SLEEP_LIGHT = 1;
+static constexpr uint8_t DEFAULT_MODO_SLEEP = MODO_SLEEP_LIGHT;
+// Despertar periódico por temporizador SOLO para pruebas (0 = desactivado). Si se activa, cada N s
+// despierta, escribe una línea por serie y vuelve a dormir sin encender nada (comprueba el ciclo sin tocar GPIO32).
+static constexpr uint32_t LIGHT_SLEEP_TIMER_PRUEBA_S = 0;
+// Bluetooth durante el Light Sleep:
+//  false = el controlador BT queda habilitado; se desconecta el móvil y se para el anuncio. Al despertar se vuelve a anunciar.
+//  true  = se apagan Bluedroid y el controlador BT antes de dormir. Al despertar por GPIO32 se reinicia el ESP32
+//          (esp_restart), porque el servidor GATT no se puede recrear en caliente de forma fiable.
+//          Sirve para comparar el consumo mínimo sin radio.
+static constexpr bool LIGHT_SLEEP_APAGAR_BT = true;
+// Mandar a la pantalla DISPOFF + SLPIN antes de dormir y SLPOUT + DISPON al despertar.
+static constexpr bool LIGHT_SLEEP_PANTALLA_EN_SLEEP = true;
+static constexpr uint32_t MARCA_WAKE_LIGHT_SLEEP = 0x4C53574BUL; // "LSWK": wake por GPIO32 antes de un esp_restart
 
 static constexpr uint32_t DEFAULT_CORTESIA_DESBLOQUEO_MS = 3000; //30000; // Duracion de la cortesia de luces tras detectar el desbloqueo.
 static constexpr uint32_t DEFAULT_TEMPORIZADOR_BLOQUEO_MS = 2000; //10000; // Tiempo que mantiene las luces solicitadas antes de apagarlas tras bloquear.
@@ -247,6 +294,9 @@ bool puertaAbierta = false;
 bool contactoActivo = false;
 uint32_t ultimaActividadVehiculoMs = 0;
 uint32_t tiempoDeepSleepMin = DEFAULT_DEEP_SLEEP_MIN; // Inactividad antes de Deep Sleep, en minutos.
+uint8_t modoSleep = DEFAULT_MODO_SLEEP;             // v0.9.4: MODO_SLEEP_DEEP o MODO_SLEEP_LIGHT
+bool solicitudSleepInmediato = false;              // v0.9.4: orden SLEEP_NOW pendiente
+RTC_NOINIT_ATTR uint32_t marcaWakeLightSleep;      // v0.9.4: sobrevive a esp_restart (variante BT apagado)
 uint32_t ultimaPublicacionTiempoRestanteLuces = 0;
 
 // Aplica directamente el PWM a una luz y registra ese valor como salida actual del fade.
@@ -902,6 +952,7 @@ BLECharacteristic *pCharControl = nullptr;
 BLECharacteristic *pCharState = nullptr;
 bool deviceConnected = false;
 volatile bool bleEstadoPendiente = false;
+volatile bool entrandoEnLightSleep = false; // v0.9.4: evita que onDisconnect vuelva a anunciar mientras se duerme
 
 // El callback BLE solo copia la orden. La lógica de pantalla/NVS se ejecuta en loop().
 static portMUX_TYPE bleCommandMux = portMUX_INITIALIZER_UNLOCKED;
@@ -1624,6 +1675,13 @@ void cargarConfiguracionLucesCortesia() {
   tiempoDeepSleepMin = preferencias.getUInt("slpMin", DEFAULT_DEEP_SLEEP_MIN);
   if (tiempoDeepSleepMin < MIN_DEEP_SLEEP_MIN || tiempoDeepSleepMin > MAX_DEEP_SLEEP_MIN)
     tiempoDeepSleepMin = DEFAULT_DEEP_SLEEP_MIN;
+    modoSleep = preferencias.getUChar("slpModo", DEFAULT_MODO_SLEEP);
+    pwmAmbienteActual = preferencias.getUChar("ambPwm", 0);
+  if (modoSleep != MODO_SLEEP_DEEP && modoSleep != MODO_SLEEP_LIGHT) modoSleep = DEFAULT_MODO_SLEEP;
+  
+  // PRUEBA: forzar Light Sleep a 1 minuto. Quitar estas dos líneas después de las pruebas.
+  tiempoDeepSleepMin = 1;
+  modoSleep = MODO_SLEEP_DEEP;
 }
 
 // Guarda los ajustes actuales de cortesia y brillo de las luces.
@@ -3089,7 +3147,7 @@ class ServerCallbacks : public BLEServerCallbacks {
     deviceConnected = false;
     diagnosticoMagneticoActivo = false;
     Serial.println("Móvil desconectado; diagnóstico magnético detenido");
-    server->startAdvertising();
+    if (!entrandoEnLightSleep) server->startAdvertising();
   }
 };
 
@@ -3109,6 +3167,34 @@ class ControlCallbacks : public BLECharacteristicCallbacks {
     portEXIT_CRITICAL(&bleCommandMux);
   }
 };
+
+// v0.9.4: las órdenes también se pueden escribir en el monitor serie (una por línea).
+void leerOrdenesSerie() {
+  static char linea[sizeof(bleCommandBuffer[0])];
+  static uint8_t n = 0;
+  static bool desbordada = false;
+  while (Serial.available() > 0) {
+    const char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (n > 0 && !desbordada) {
+        linea[n] = '\0';
+        portENTER_CRITICAL(&bleCommandMux);
+        if (bleCommandCount < BLE_COLA_ORDENES) {
+          const uint8_t pos = (bleCommandHead + bleCommandCount) % BLE_COLA_ORDENES;
+          memcpy(bleCommandBuffer[pos], linea, n + 1);
+          bleCommandCount++;
+        }
+        portEXIT_CRITICAL(&bleCommandMux);
+      }
+      n = 0; desbordada = false;
+    } else if (n < sizeof(linea) - 1) {
+      linea[n++] = c;
+    } else {
+      desbordada = true; // línea demasiado larga: se descarta entera
+    }
+  }
+}
 
 bool brilloFadeActivo = false;
 uint32_t brilloFadeInicio = 0, brilloFadeDuracion = 2000;
@@ -3640,6 +3726,14 @@ bool parsearFloatEstricto(const char *texto, float &valor) {
 
 void descartarAlarmasInclinacion();
 void publicarDeepSleepBLE();
+void publicarModoSleepBLE();
+void publicarEstadisticasSleepBLE();
+void publicarDS2413BLE();
+void ds2413AsignarAutomaticamente(bool guardar);
+void ds2413PrepararModulos();
+void ds2413GuardarAsignacion();
+extern uint8_t ds2413Rom[2][8];
+extern bool ds2413Asignado[2];
 void actualizarAlarmasInclinacion();
 void cambiarModoEfectivo(TemaPantalla nuevoModo);
 
@@ -3692,6 +3786,39 @@ if (DIAG_MAGNETOMETRO_INCLINACION) {
     return;
   }
   // ---- Deep Sleep (v0.9.3) ----
+  if (strcmp(comando, "DS2413_SCAN") == 0) { publicarDS2413BLE(); return; }
+  if (strcmp(comando, "DS2413_SWAP") == 0) {
+    if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
+    uint8_t tmp[8]; memcpy(tmp, ds2413Rom[0], 8); memcpy(ds2413Rom[0], ds2413Rom[1], 8); memcpy(ds2413Rom[1], tmp, 8);
+    const bool a = ds2413Asignado[0]; ds2413Asignado[0] = ds2413Asignado[1]; ds2413Asignado[1] = a;
+    ds2413GuardarAsignacion();
+    ds2413PrepararModulos();
+    publicarDS2413BLE();
+    return;
+  }
+  if (strcmp(comando, "DS2413_AUTO") == 0) {
+    if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
+    ds2413AsignarAutomaticamente(true);
+    ds2413PrepararModulos();
+    publicarDS2413BLE();
+    return;
+  }
+  // ---- Light Sleep (v0.9.4) ----
+  if (strcmp(comando, "SLEEP_MODE,LIGHT") == 0 || strcmp(comando, "SLEEP_MODE,DEEP") == 0) {
+    if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
+    modoSleep = (comando[11] == 'L') ? MODO_SLEEP_LIGHT : MODO_SLEEP_DEEP;
+    preferencias.putUChar("slpModo", modoSleep);
+    publicarModoSleepBLE();
+    return;
+  }
+  if (strcmp(comando, "SLEEP_MODE_GET") == 0) { publicarModoSleepBLE(); return; }
+  if (strcmp(comando, "SLEEP_STATS") == 0) { publicarEstadisticasSleepBLE(); return; }
+  if (strcmp(comando, "SLEEP_NOW") == 0) {
+    solicitudSleepInmediato = true;
+    Serial.printf("SLEEP_NOW recibido: entra en %s Sleep en el siguiente ciclo\n",
+                  modoSleep == MODO_SLEEP_LIGHT ? "Light" : "Deep");
+    return;
+  }
   if (strcmp(comando, "SLEEP_GET") == 0) {
     publicarDeepSleepBLE();
     return;
@@ -3881,6 +4008,9 @@ if (DIAG_MAGNETOMETRO_INCLINACION) {
     }
     const uint8_t pwmAmbiente = (uint8_t)((valor * 255L) / 100L);
     ledcWrite(PIN_LED_AMBIENTE, pwmAmbiente);
+        pwmAmbienteActual = pwmAmbiente;
+    ambPwmPendienteGuardar = true;      // se guarda en NVS 2 s después del último cambio
+    ambPwmUltimoCambioMs = millis();
     char respuesta[32];
     snprintf(respuesta, sizeof(respuesta), "OK,AMBIENT_PWM,%d", valor);
     if (pCharState) { pCharState->setValue(respuesta); if (deviceConnected) pCharState->notify(); }
@@ -4226,16 +4356,14 @@ void gestionarBotones() {
     botonesLecturaAnterior = decodificarBotones(adcBotonesFiltrado);
 
     // Bloque para impimir en el monitor la lectura ADC de los botones
-    // si se descomenta este bloque, vuelve a funcionar el led ambiente.
-     // comentando est ebloque, se habilita la comunicación por monitor del puerto serie
-   /* #if DEBUG_ADC_BOTONES
+    #if DEBUG_ADC_BOTONES
     static uint32_t ultimaSalidaADC = 0;
     if (ahora - ultimaSalidaADC >= 500) {
       ultimaSalidaADC = ahora;
       Serial.printf("ADC BOTONES GPIO36 = %u\n",
                     (unsigned)adcBotonesFiltrado);
       }
-     #endif */
+     #endif 
 
     // Un estado nuevo se acepta tras BOTONES_MUESTRAS_ESTABLES muestras seguidas iguales.
     static uint8_t candidato = BTN_NINGUNO;
@@ -4331,84 +4459,192 @@ void gestionarBotones() {
 }
 
 // ==================================================
-// DS2413 (1-Wire, GPIO15) — PIOA contacto / PIOB luces del vehículo
-// Se asume un único dispositivo en el bus (Skip ROM).
+// DOS DS2413 (1-Wire, GPIO33) — identificados por ROM de 64 bits
+//   Módulo 1 (DS2413_M1): PIOA contacto / PIOB luces del vehículo
+//   Módulo 2 (DS2413_M2): PIOA puerta   / PIOB bloqueo
+// Asignación de ROM: se guarda en NVS ("ds1Rom", "ds2Rom").
+//   - Primer arranque con NVS vacía y exactamente 2 DS2413 en el bus: se asignan
+//     por orden de ROM y se guardan. Hay que comprobar que no queden cruzados.
+//   - BLE DS2413_SCAN: informa de ROM y estado de cada módulo.
+//   - BLE DS2413_SWAP: intercambia módulo 1 y 2 y lo guarda.
+//   - BLE DS2413_AUTO: borra la asignación y la repite con los módulos presentes.
 // ==================================================
 OneWire busDS2413(PIN_ONEWIRE_DS2413);
-bool ds2413Presente = false;
-bool ds2413LecturaValida = false;
-bool ds2413ContactoLeido = false;   // Ya convertido a lógica: true = contacto activo
-bool ds2413LucesLeidas = false;     // Ya convertido a lógica: true = luces del vehículo encendidas
+static constexpr uint8_t DS2413_NUM_MODULOS = 2;
+uint8_t ds2413Rom[DS2413_NUM_MODULOS][8] = {{0}, {0}};
+bool ds2413Asignado[DS2413_NUM_MODULOS] = {false, false};
+bool ds2413LecturaValida[DS2413_NUM_MODULOS] = {false, false};
+bool ds2413PioaActiva[DS2413_NUM_MODULOS] = {false, false}; // Ya convertido a lógica
+bool ds2413PiobActiva[DS2413_NUM_MODULOS] = {false, false};
+uint32_t ds2413Errores[DS2413_NUM_MODULOS] = {0, 0};
+uint8_t ds2413SiguienteModulo = 0;
 uint32_t ds2413UltimaLectura = 0;
-uint32_t ds2413Errores = 0;
 
-// Pone los dos PIO en alta impedancia (transistor de salida apagado) para usarlos como entradas.
-bool ds2413ConfigurarComoEntradas() {
+// Valores lógicos que usa el resto del firmware (último valor válido).
+bool ds2413ContactoLeido = false;
+bool ds2413LucesLeidas = false;
+bool ds2413PuertaLeida = false;
+bool ds2413BloqueoLeido = false;
+
+void romATexto(const uint8_t *rom, char *texto) { // texto >= 17
+  for (uint8_t i = 0; i < 8; ++i) snprintf(texto + i * 2, 3, "%02X", rom[i]);
+}
+
+bool romValidaDS2413(const uint8_t *rom) {
+  return rom[0] == 0x3A && OneWire::crc8(rom, 7) == rom[7];
+}
+
+// Pone los dos PIO del módulo en alta impedancia para usarlos como entradas.
+bool ds2413ConfigurarComoEntradas(const uint8_t *rom) {
   if (!busDS2413.reset()) return false;
-  busDS2413.skip();
+  busDS2413.select(rom);
   busDS2413.write(0x5A);        // PIO Access Write
   busDS2413.write(0xFF);        // 1 = salida apagada en PIOA y PIOB
   busDS2413.write(0x00);        // Complemento
   const uint8_t confirmacion = busDS2413.read();
-  busDS2413.read();             // Byte de estado posterior a la escritura
+  busDS2413.read();
   busDS2413.reset();
   return confirmacion == 0xAA;
 }
 
-// Lee el estado de los PIO. Devuelve false si no responde o la comprobación falla.
-bool ds2413Leer(bool &contacto, bool &luces) {
+// Lee los PIO de un módulo; devuelve false si no responde o la comprobación falla.
+bool ds2413LeerPio(const uint8_t *rom, bool &pioaAlto, bool &piobAlto) {
   if (!busDS2413.reset()) return false;
-  busDS2413.skip();
+  busDS2413.select(rom);
   busDS2413.write(0xF5);        // PIO Access Read
   const uint8_t estado = busDS2413.read();
   busDS2413.reset();
-  // Nibble alto = complemento del nibble bajo.
-  if ((estado & 0x0F) != ((~estado >> 4) & 0x0F)) return false;
-  const bool pioaAlto = estado & 0x01; // Bit 0: nivel del pin PIOA
-  const bool piobAlto = estado & 0x04; // Bit 2: nivel del pin PIOB
-  contacto = DS2413_CONTACTO_ACTIVO_BAJO ? !pioaAlto : pioaAlto;
-  luces = DS2413_LUCES_ACTIVAS_BAJO ? !piobAlto : piobAlto;
+  if ((estado & 0x0F) != ((~estado >> 4) & 0x0F)) return false; // Nibble alto = complemento
+  pioaAlto = estado & 0x01;     // Bit 0: nivel del pin PIOA
+  piobAlto = estado & 0x04;     // Bit 2: nivel del pin PIOB
   return true;
 }
 
-void inicializarDS2413() {
+void ds2413ActualizarLogica() {
+  ds2413ContactoLeido = ds2413PioaActiva[0];
+  ds2413LucesLeidas   = ds2413PiobActiva[0];
+  ds2413PuertaLeida   = ds2413PioaActiva[1];
+  ds2413BloqueoLeido  = ds2413PiobActiva[1];
+}
+
+bool ds2413LeerModulo(uint8_t m) {
+  if (!ds2413Asignado[m]) { ds2413LecturaValida[m] = false; return false; }
+  bool a, b;
+  if (!ds2413LeerPio(ds2413Rom[m], a, b)) {
+    ds2413LecturaValida[m] = false;
+    ds2413Errores[m]++;
+    return false; // Se conserva el último valor válido
+  }
+  const bool activoBajoA = (m == 0) ? DS2413_CONTACTO_ACTIVO_BAJO : DS2413_PUERTA_ACTIVA_BAJO;
+  const bool activoBajoB = (m == 0) ? DS2413_LUCES_ACTIVAS_BAJO : DS2413_BLOQUEO_ACTIVO_BAJO;
+  ds2413PioaActiva[m] = activoBajoA ? !a : a;
+  ds2413PiobActiva[m] = activoBajoB ? !b : b;
+  ds2413LecturaValida[m] = true;
+  ds2413ActualizarLogica();
+  return true;
+}
+
+void ds2413GuardarAsignacion() {
+  if (!preferenciasDisponibles) return;
+  if (ds2413Asignado[0]) preferencias.putBytes("ds1Rom", ds2413Rom[0], 8); else preferencias.remove("ds1Rom");
+  if (ds2413Asignado[1]) preferencias.putBytes("ds2Rom", ds2413Rom[1], 8); else preferencias.remove("ds2Rom");
+}
+
+// Busca DS2413 en el bus. Devuelve cuántos hay (máx. 4 guardados en 'encontradas').
+uint8_t ds2413Buscar(uint8_t encontradas[][8], uint8_t max) {
   uint8_t rom[8];
-  ds2413Presente = false;
+  uint8_t n = 0;
   busDS2413.reset_search();
-  while (busDS2413.search(rom)) {
-    if (rom[0] == 0x3A && OneWire::crc8(rom, 7) == rom[7]) { ds2413Presente = true; break; }
+  while (n < max && busDS2413.search(rom)) {
+    if (romValidaDS2413(rom)) { memcpy(encontradas[n], rom, 8); n++; }
   }
-  if (ds2413Presente && !ds2413ConfigurarComoEntradas()) {
-    if (DIAG_ENTRADAS_VEHICULO) Serial.println("DS2413: no confirmó la configuración de PIO");
+  return n;
+}
+
+// Asigna automáticamente por orden de ROM los módulos presentes (sin tocar NVS si falla).
+void ds2413AsignarAutomaticamente(bool guardar) {
+  uint8_t encontradas[4][8];
+  const uint8_t n = ds2413Buscar(encontradas, 4);
+  if (n != DS2413_NUM_MODULOS) {
+    if (DIAG_ENTRADAS_VEHICULO)
+      Serial.printf("DS2413: asignación automática imposible, hay %u en el bus (se esperan 2)\n", (unsigned)n);
+    return;
   }
-  ds2413LecturaValida = ds2413Presente && ds2413Leer(ds2413ContactoLeido, ds2413LucesLeidas);
-  if (!ds2413LecturaValida) { ds2413ContactoLeido = false; ds2413LucesLeidas = false; }
+  const bool ordenInvertido = memcmp(encontradas[0], encontradas[1], 8) > 0;
+  memcpy(ds2413Rom[0], encontradas[ordenInvertido ? 1 : 0], 8);
+  memcpy(ds2413Rom[1], encontradas[ordenInvertido ? 0 : 1], 8);
+  ds2413Asignado[0] = ds2413Asignado[1] = true;
+  if (guardar) ds2413GuardarAsignacion();
+  if (DIAG_ENTRADAS_VEHICULO)
+    Serial.println("DS2413: asignación automática por orden de ROM. COMPROBAR que contacto/luces y puerta/bloqueo no estén cruzados (DS2413_SWAP).");
+}
+
+void ds2413PrepararModulos() {
+  for (uint8_t m = 0; m < DS2413_NUM_MODULOS; ++m) {
+    if (ds2413Asignado[m] && !ds2413ConfigurarComoEntradas(ds2413Rom[m]) && DIAG_ENTRADAS_VEHICULO)
+      Serial.printf("DS2413 M%u: no responde a la configuración de PIO\n", (unsigned)(m + 1));
+    ds2413LeerModulo(m);
+  }
+  ds2413ActualizarLogica();
+}
+
+void inicializarDS2413() {
+  ds2413Asignado[0] = ds2413Asignado[1] = false;
+  if (preferenciasDisponibles) {
+    if (preferencias.getBytesLength("ds1Rom") == 8) {
+      preferencias.getBytes("ds1Rom", ds2413Rom[0], 8);
+      ds2413Asignado[0] = romValidaDS2413(ds2413Rom[0]);
+    }
+    if (preferencias.getBytesLength("ds2Rom") == 8) {
+      preferencias.getBytes("ds2Rom", ds2413Rom[1], 8);
+      ds2413Asignado[1] = romValidaDS2413(ds2413Rom[1]);
+    }
+  }
+  if (!ds2413Asignado[0] && !ds2413Asignado[1]) ds2413AsignarAutomaticamente(true);
+  ds2413PrepararModulos();
   ds2413UltimaLectura = millis();
+
   if (DIAG_ENTRADAS_VEHICULO) {
-    Serial.printf("DS2413 %s | contacto=%u | luces=%u\n",
-                  ds2413Presente ? "detectado (familia 0x3A)" : "NO DETECTADO en GPIO15",
-                  (unsigned)ds2413ContactoLeido, (unsigned)ds2413LucesLeidas);
+    uint8_t encontradas[4][8];
+    const uint8_t n = ds2413Buscar(encontradas, 4);
+    Serial.printf("DS2413 en GPIO33: %u encontrados\n", (unsigned)n);
+    char txt[17];
+    for (uint8_t i = 0; i < n; ++i) { romATexto(encontradas[i], txt); Serial.printf("  ROM %s\n", txt); }
+    for (uint8_t m = 0; m < DS2413_NUM_MODULOS; ++m) {
+      if (ds2413Asignado[m]) romATexto(ds2413Rom[m], txt); else strcpy(txt, "SIN ASIGNAR");
+      Serial.printf("  M%u (%s): %s | %s\n", (unsigned)(m + 1),
+                    m == 0 ? "contacto/luces" : "puerta/bloqueo", txt,
+                    ds2413LecturaValida[m] ? "OK" : "SIN LECTURA");
+    }
   }
 }
 
-// Sondeo periódico. Si una lectura falla se conserva el último valor válido.
+// Sondeo no bloqueante largo: un módulo por llamada, alternando.
 void actualizarDS2413() {
   const uint32_t ahora = millis();
   if (ahora - ds2413UltimaLectura < INTERVALO_LECTURA_DS2413_MS) return;
   ds2413UltimaLectura = ahora;
-  bool contacto, luces;
-  if (ds2413Leer(contacto, luces)) {
-    ds2413ContactoLeido = contacto;
-    ds2413LucesLeidas = luces;
-    ds2413LecturaValida = true;
-  } else {
-    ds2413LecturaValida = false;
-    ds2413Errores++;
-  }
+  ds2413LeerModulo(ds2413SiguienteModulo);
+  ds2413SiguienteModulo = (ds2413SiguienteModulo + 1) % DS2413_NUM_MODULOS;
+}
+
+// BLE: DS2413,<M1 rom|NONE>,<OK|ERR>,<M2 rom|NONE>,<OK|ERR>,<n en bus>
+void publicarDS2413BLE() {
+  if (pCharState == nullptr) return;
+  uint8_t encontradas[4][8];
+  const uint8_t n = ds2413Buscar(encontradas, 4);
+  char r1[17], r2[17], msg[80];
+  if (ds2413Asignado[0]) romATexto(ds2413Rom[0], r1); else strcpy(r1, "NONE");
+  if (ds2413Asignado[1]) romATexto(ds2413Rom[1], r2); else strcpy(r2, "NONE");
+  snprintf(msg, sizeof(msg), "DS2413,%s,%s,%s,%s,%u",
+           r1, ds2413LecturaValida[0] ? "OK" : "ERR",
+           r2, ds2413LecturaValida[1] ? "OK" : "ERR", (unsigned)n);
+  pCharState->setValue(msg);
+  if (deviceConnected) pCharState->notify();
 }
 
 // Entrada de luces del vehículo con antirrebote no bloqueante.
-// Origen v0.9.3: PIOB del DS2413. Se conserva la convención LOW = luces encendidas.
+// Origen v0.9.3: PIOB del DS2413 M1. Se conserva la convención LOW = luces encendidas.
 void gestionarEntradaLucesVehiculo() {
   const uint32_t ahora = millis();
   const bool lectura = ds2413LucesLeidas ? LOW : HIGH;
@@ -4435,7 +4671,7 @@ if (DIAG_ENTRADAS_VEHICULO) {
 }
 
 // ==================================================
-// ENTRADAS DEL VEHÍCULO — GPIO32 desbloqueo / GPIO39 bloqueo / GPIO33 puerta / DS2413 contacto
+// ENTRADAS DEL VEHÍCULO — GPIO32 desbloqueo directo / DS2413: contacto, luces, puerta, bloqueo
 // ==================================================
 uint32_t ultimoDiagnosticoEntradas = 0;
 bool entradasVehiculoInicializadas = false;
@@ -4443,12 +4679,6 @@ bool despertarPorDesbloqueo = false;
 bool avisoSleepAplazado = false;
 uint32_t tiempoRestanteDeepSleepMs();
 
-// Antirrebote genérico de una entrada digital: devuelve true en el flanco hacia "activa".
-struct EntradaFiltrada {
-  bool estable;
-  bool candidata;
-  uint32_t inicioCandidata;
-};
 EntradaFiltrada entradaDesbloqueo = {false, false, 0};
 EntradaFiltrada entradaBloqueo = {false, false, 0};
 
@@ -4471,12 +4701,10 @@ uint32_t inicioCandidatoContacto = 0;
 // Configura las entradas del vehiculo. El wake EXT0 se arma justo antes de dormir.
 void inicializarEntradasVehiculo() {
   pinMode(PIN_UNLOCK, INPUT);       // Pull-up externo; gpio_config libera el modo RTC tras un wake
-  pinMode(PIN_LOCK, INPUT);         // GPIO39: sin pull interno, pull-up externo obligatorio
-  pinMode(PIN_DOOR, INPUT_PULLUP);  // Señal adaptada, activa por GND.
 
   inicializarDS2413();
 
-  puertaAbierta = (digitalRead(PIN_DOOR) == NIVEL_PUERTA_ABIERTA);
+  puertaAbierta = ds2413PuertaLeida;
   contactoActivo = ds2413ContactoLeido;
   puertaRawAnterior = puertaCandidata = puertaAbierta;
   contactoRawAnterior = contactoCandidato = contactoActivo;
@@ -4485,7 +4713,7 @@ void inicializarEntradasVehiculo() {
   // El estado inicial se toma como "ya visto": si el pulso que provocó el wake
   // sigue presente no se registra dos veces (el wake ya lo registra en setup()).
   const bool desbloqueoLeido = (digitalRead(PIN_UNLOCK) == NIVEL_DESBLOQUEO_ACTIVO);
-  const bool bloqueoLeido = (digitalRead(PIN_LOCK) == NIVEL_BLOQUEO_ACTIVO);
+  const bool bloqueoLeido = ds2413BloqueoLeido;
   entradaDesbloqueo = {desbloqueoLeido, desbloqueoLeido, millis()};
   entradaBloqueo = {bloqueoLeido, bloqueoLeido, millis()};
 
@@ -4493,7 +4721,7 @@ void inicializarEntradasVehiculo() {
   entradasVehiculoInicializadas = true;
 
 if (DIAG_ENTRADAS_VEHICULO) {
-  Serial.printf("Entradas iniciales: desbloqueo(G32)=%u | bloqueo(G39)=%u | puerta=%s | contacto=%s\n",
+  Serial.printf("Entradas iniciales: desbloqueo(G32)=%u | bloqueo(DS2413)=%u | puerta=%s | contacto=%s\n",
                 (unsigned)desbloqueoLeido, (unsigned)bloqueoLeido,
                 puertaAbierta ? "ABIERTA" : "CERRADA",
                 contactoActivo ? "ACTIVO" : "INACTIVO");
@@ -4505,7 +4733,7 @@ if (DIAG_ENTRADAS_VEHICULO) {
 // Detecta los pulsos de bloqueo y desbloqueo en sus entradas separadas.
 void gestionarEntradaCierreCentralizado(uint32_t ahora) {
   const bool desbloqueoLeido = (digitalRead(PIN_UNLOCK) == NIVEL_DESBLOQUEO_ACTIVO);
-  const bool bloqueoLeido = (digitalRead(PIN_LOCK) == NIVEL_BLOQUEO_ACTIVO);
+  const bool bloqueoLeido = ds2413BloqueoLeido;
   if (actualizarEntradaFiltrada(entradaDesbloqueo, desbloqueoLeido, ahora, DEBOUNCE_CIERRE_MS))
     registrarDesbloqueo(ahora, "GPIO32 desbloqueo");
   if (actualizarEntradaFiltrada(entradaBloqueo, bloqueoLeido, ahora, DEBOUNCE_CIERRE_MS))
@@ -4517,7 +4745,7 @@ void gestionarEntradasVehiculo() {
   if (!entradasVehiculoInicializadas) return;
   const uint32_t ahora = millis();
 
-  const bool puertaLeida = (digitalRead(PIN_DOOR) == NIVEL_PUERTA_ABIERTA);
+  const bool puertaLeida = ds2413PuertaLeida; // Último valor válido del DS2413 M2
   if (puertaLeida != puertaRawAnterior) {
     puertaRawAnterior = puertaLeida;
     puertaCandidata = puertaLeida;
@@ -4567,10 +4795,11 @@ if (DIAG_ENTRADAS_VEHICULO) {
     ultimoDiagnosticoEntradas = ahora;
 if (DIAG_ENTRADAS_VEHICULO) {
     const uint32_t restanteS = tiempoRestanteDeepSleepMs() / 1000UL;
-    Serial.printf("Entradas: desbl=%u bloq=%u | puerta=%u | contacto=%u luces=%u (DS2413 %s, err %lu) | sleep en %lu s\n",
+    Serial.printf("Entradas: desbl=%u bloq=%u | puerta=%u | contacto=%u luces=%u | M1 %s (err %lu) M2 %s (err %lu) | sleep en %lu s\n",
                   (unsigned)entradaDesbloqueo.estable, (unsigned)entradaBloqueo.estable,
                   (unsigned)puertaAbierta, (unsigned)contactoActivo, (unsigned)ds2413LucesLeidas,
-                  ds2413LecturaValida ? "OK" : "SIN LECTURA", (unsigned long)ds2413Errores,
+                  ds2413LecturaValida[0] ? "OK" : "ERR", (unsigned long)ds2413Errores[0],
+                  ds2413LecturaValida[1] ? "OK" : "ERR", (unsigned long)ds2413Errores[1],
                   (unsigned long)restanteS);
 }
   }
@@ -4615,22 +4844,182 @@ if (DIAG_ENTRADAS_VEHICULO) {
     solicitudManualLuz[i] = false;
     botonesLuz[i].luzEncendida = false;
     // Mantener físicamente la compuerta MOSFET en LOW durante Deep Sleep.
-    gpio_hold_en((gpio_num_t)PIN_PWM_LUCES[i]);
+        fijarPinBajoParaDormir(PIN_PWM_LUCES[i]); // sin PWM, LOW firme y retenido
   }
-  ledcWrite(TFT_BL, 0);
-  gpio_hold_en((gpio_num_t)TFT_BL);
-  gpio_deep_sleep_hold_en();
+  fijarPinBajoParaDormir(TFT_BL);
 if (DIAG_ENTRADAS_VEHICULO) {
   Serial.printf("%lu min sin puerta/contacto: luces OFF, pantalla OFF; Deep Sleep (wake GPIO32 LOW)\n",
                 (unsigned long)tiempoDeepSleepMin);
-  Serial.flush();
+    Serial.flush();
 }
+  // Pantalla en reposo y LED ambiente (GPIO1/TX) apagado durante el Deep Sleep.
+  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) gfx->displayOff(); // NV3007: DISPOFF + SLPIN
+    Serial.end();
+  fijarPinBajoParaDormir(PIN_LED_AMBIENTE);
+  gpio_deep_sleep_hold_en(); // después de fijar todos los pines
   esp_deep_sleep_start();
 }
 
-// Comprueba inactividad y decide si la consola debe entrar en Deep Sleep.
+
+// ---------- Light Sleep (v0.9.4, PRUEBA) ----------
+uint32_t contadorLightSleep = 0;
+esp_sleep_wakeup_cause_t ultimaCausaLightSleep = ESP_SLEEP_WAKEUP_UNDEFINED;
+uint32_t ultimaDuracionLightSleepMs = 0;
+esp_err_t ultimoErrorLightSleep = ESP_OK;
+
+const char *nombreCausaWake(esp_sleep_wakeup_cause_t causa) {
+  switch (causa) {
+    case ESP_SLEEP_WAKEUP_GPIO:      return "GPIO32";
+    case ESP_SLEEP_WAKEUP_TIMER:     return "TIMER";
+    case ESP_SLEEP_WAKEUP_EXT0:      return "EXT0";
+    case ESP_SLEEP_WAKEUP_UNDEFINED: return "NINGUNA";
+    default:                         return "OTRA";
+  }
+}
+
+// Respuesta BLE: CFG,SLEEP_MODE,<LIGHT|DEEP>
+void publicarModoSleepBLE() {
+  const char *msg = modoSleep == MODO_SLEEP_LIGHT ? "CFG,SLEEP_MODE,LIGHT" : "CFG,SLEEP_MODE,DEEP";
+  Serial.println(msg);
+  if (pCharState == nullptr) return;
+  pCharState->setValue(msg);
+  if (deviceConnected) pCharState->notify();
+}
+
+// Respuesta BLE: SLEEP,STATS,<veces>,<última causa>,<ms dormido la última vez>,<error>
+void publicarEstadisticasSleepBLE() {
+  char msg[64];
+  snprintf(msg, sizeof(msg), "SLEEP,STATS,%lu,%s,%lu,%d", (unsigned long)contadorLightSleep,
+           nombreCausaWake(ultimaCausaLightSleep), (unsigned long)ultimaDuracionLightSleepMs, (int)ultimoErrorLightSleep);
+  Serial.println(msg);
+  if (pCharState == nullptr) return;
+  pCharState->setValue(msg);
+  if (deviceConnected) pCharState->notify();
+}
+
+void fijarPinBajoParaDormir(uint8_t pin) {
+  ledcDetach(pin);
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  gpio_sleep_sel_dis((gpio_num_t)pin); // en el sueño conserva esta configuración
+  gpio_hold_en((gpio_num_t)pin);
+}
+void liberarPinTrasDormir(uint8_t pin) {
+  gpio_hold_dis((gpio_num_t)pin);
+  gpio_sleep_sel_en((gpio_num_t)pin);
+}
+
+// Duerme en Light Sleep hasta que GPIO32 pase a LOW y después devuelve la consola a su estado normal.
+// A diferencia del Deep Sleep, la RAM se conserva y el programa sigue justo después de esp_light_sleep_start().
+void entrarEnLightSleep() {
+  // 1) BLE: avisar al móvil, desconectarlo y dejar de anunciar.
+  entrandoEnLightSleep = true;
+  if (pCharState) { pCharState->setValue("SLEEP,LIGHT"); if (deviceConnected) pCharState->notify(); }
+  if (pServer != nullptr && deviceConnected) {
+    delay(50); // deja salir la notificación
+    pServer->disconnect(pServer->getConnId());
+    const uint32_t t0 = millis();
+    while (deviceConnected && millis() - t0 < 1000) delay(10);
+  }
+  BLEDevice::stopAdvertising();
+
+  // 2) Luces de cortesía y retroiluminación a 0, retenidas en LOW mientras duerme.
+  for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i) {
+    fadesLuz[i].activo = false;
+    escribirPWMVisualLuz(i, 0);
+    solicitudManualLuz[i] = false;
+    botonesLuz[i].luzEncendida = false;
+        fijarPinBajoParaDormir(PIN_PWM_LUCES[i]);
+  }
+  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) gfx->displayOff(); // NV3007: DISPOFF + SLPIN
+  fijarPinBajoParaDormir(TFT_BL);
+
+  // 3) Fuentes de despertar: GPIO32 a nivel bajo y, solo en pruebas, el temporizador.
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  gpio_wakeup_enable((gpio_num_t)PIN_UNLOCK_WAKE, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  if (LIGHT_SLEEP_TIMER_PRUEBA_S > 0)
+    esp_sleep_enable_timer_wakeup((uint64_t)LIGHT_SLEEP_TIMER_PRUEBA_S * 1000000ULL);
+
+  if (LIGHT_SLEEP_APAGAR_BT) {
+    esp_bluedroid_disable();
+    esp_bt_controller_disable();
+  }
+
+  Serial.printf("%lu min sin puerta/contacto (o SLEEP_NOW): luces OFF, pantalla OFF; Light Sleep (wake GPIO32 LOW%s, BT %s)\n",
+                (unsigned long)tiempoDeepSleepMin, LIGHT_SLEEP_TIMER_PRUEBA_S > 0 ? " + TIMER" : "",
+                LIGHT_SLEEP_APAGAR_BT ? "apagado" : "habilitado");
+
+  // 4) Dormir. Un wake por temporizador de prueba vuelve a dormir sin encender nada.
+  esp_sleep_wakeup_cause_t causa = ESP_SLEEP_WAKEUP_UNDEFINED;
+  esp_err_t err = ESP_OK;
+  int64_t dormidoUs = 0;
+  do {
+        Serial.flush();
+    Serial.end();                              // libera GPIO1 (TX = LED ambiente)
+    fijarPinBajoParaDormir(PIN_LED_AMBIENTE);
+    const int64_t t0 = esp_timer_get_time();
+    err = esp_light_sleep_start();
+    dormidoUs = esp_timer_get_time() - t0;
+        liberarPinTrasDormir(PIN_LED_AMBIENTE);
+    if (ledAmbientePWM) {
+      ledcAttach(PIN_LED_AMBIENTE, PWM_FRECUENCIA_LUCES, PWM_RESOLUCION_LUCES);
+      ledcWrite(PIN_LED_AMBIENTE, pwmAmbienteActual);
+    } else {
+      Serial.begin(115200);
+    }
+    causa = (err == ESP_OK) ? esp_sleep_get_wakeup_cause() : ESP_SLEEP_WAKEUP_UNDEFINED;
+    contadorLightSleep++;
+    if (causa == ESP_SLEEP_WAKEUP_TIMER)
+      Serial.printf("Light Sleep #%lu: wake TIMER tras %lu ms, GPIO32=%d; vuelve a dormir\n",
+                    (unsigned long)contadorLightSleep, (unsigned long)(dormidoUs / 1000), digitalRead(PIN_UNLOCK_WAKE));
+  } while (err == ESP_OK && causa == ESP_SLEEP_WAKEUP_TIMER);
+
+  gpio_wakeup_disable((gpio_num_t)PIN_UNLOCK_WAKE);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  ultimaCausaLightSleep = causa;
+  ultimaDuracionLightSleepMs = (uint32_t)(dormidoUs / 1000);
+  ultimoErrorLightSleep = err;
+  Serial.printf("Light Sleep #%lu: despierta por %s tras %lu ms (err=%d)\n", (unsigned long)contadorLightSleep,
+                nombreCausaWake(causa), (unsigned long)ultimaDuracionLightSleepMs, (int)err);
+
+  // Variante con BT apagado: reiniciar para recuperar BLE, recordando que fue un desbloqueo.
+  if (LIGHT_SLEEP_APAGAR_BT) {
+    if (causa == ESP_SLEEP_WAKEUP_GPIO) marcaWakeLightSleep = MARCA_WAKE_LIGHT_SLEEP;
+    Serial.println("BT estaba apagado: reinicio para recuperar BLE");
+    Serial.flush();
+    esp_restart();
+  }
+
+  // 5) Volver al estado normal.
+    for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i) {
+    liberarPinTrasDormir(PIN_PWM_LUCES[i]);
+    ledcAttach(PIN_PWM_LUCES[i], PWM_FRECUENCIA_LUCES, PWM_RESOLUCION_LUCES);
+    ledcWrite(PIN_PWM_LUCES[i], 0);
+  }
+  liberarPinTrasDormir(TFT_BL);
+  ledcAttach(TFT_BL, 5000, 8);
+  ledcWrite(TFT_BL, 0);
+  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) {
+    gfx->displayOn(); // SLPOUT + DISPON
+    if (!bienvenidaActiva) dibujarInterfaz();
+  }
+  escribirBacklight(brilloActualPWM);
+
+  // El pulso que despertó se registra aquí una sola vez; el antirrebote parte del nivel actual.
+  const uint32_t ahora = millis(); // millis() incluye el tiempo dormido
+  const bool desbloqueoLeido = (digitalRead(PIN_UNLOCK) == NIVEL_DESBLOQUEO_ACTIVO);
+  entradaDesbloqueo = {desbloqueoLeido, desbloqueoLeido, ahora};
+  ultimaActividadVehiculoMs = ahora; // tanto si despertó como si esp_light_sleep_start() falló
+  if (causa == ESP_SLEEP_WAKEUP_GPIO) registrarDesbloqueo(ahora, "wake Light Sleep GPIO32");
+
+  entrandoEnLightSleep = false;
+  BLEDevice::startAdvertising();
+}
+
+// Comprueba inactividad (o SLEEP_NOW) y decide si la consola debe dormir, en Light o Deep Sleep.
 void gestionarTemporizadorDeepSleep() {
-  if (tiempoRestanteDeepSleepMs() > 0) { avisoSleepAplazado = false; return; }
+  if (tiempoRestanteDeepSleepMs() > 0 && !solicitudSleepInmediato) { avisoSleepAplazado = false; return; }
   // Si la línea de desbloqueo ya está en LOW, EXT0 despertaría al instante:
   // se aplaza hasta que vuelva a reposo.
   if (digitalRead(PIN_UNLOCK_WAKE) == NIVEL_DESBLOQUEO_ACTIVO) {
@@ -4639,7 +5028,10 @@ void gestionarTemporizadorDeepSleep() {
     avisoSleepAplazado = true;
     return;
   }
-  prepararEntradasParaDeepSleep();
+  solicitudSleepInmediato = false;
+  guardarAmbientePendiente(true); // no perder un cambio reciente del LED ambiente
+  if (modoSleep == MODO_SLEEP_LIGHT) entrarEnLightSleep();
+  else prepararEntradasParaDeepSleep();
 }
 
 // ---------- Alarmas de inclinación ----------
@@ -4748,9 +5140,13 @@ void setup() {
   for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i) // Numero de luces de cortesia que gestiona el sistema.
     gpio_hold_dis((gpio_num_t)PIN_PWM_LUCES[i]);
   gpio_hold_dis((gpio_num_t)TFT_BL);
+  gpio_hold_dis((gpio_num_t)PIN_LED_AMBIENTE); // retenido en LOW durante el Deep Sleep
 
   // Capturar primero la causa del reset: EXT0 identifica el desbloqueo que despierta.
   despertarPorDesbloqueo = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0);
+  // v0.9.4: reinicio tras un Light Sleep con BT apagado que despertó por GPIO32.
+  if (marcaWakeLightSleep == MARCA_WAKE_LIGHT_SLEEP) despertarPorDesbloqueo = true;
+  marcaWakeLightSleep = 0;
 
   // Apagar el backlight desde el inicio del setup, antes de sensores y periféricos.
   digitalWrite(TFT_BL, LOW);
@@ -4761,14 +5157,16 @@ void setup() {
   analogReadResolution(12);
   cargarEstadoPersistente();
   inicializarEntradasVehiculo();
-  // Luces del vehículo: PIOB del DS2413, leído en inicializarEntradasVehiculo().
+  // Luces del vehículo: PIOB del DS2413 M1, leído en inicializarEntradasVehiculo().
   lecturaLucesAnterior = ds2413LucesLeidas ? LOW : HIGH;
   lucesVehiculoActivas = (lecturaLucesAnterior == LOW);
   factorAtenuacionActual = lucesVehiculoActivas ? FACTOR_ATENUACION_LUCES : 1.0f;
   factorAtenuacionDesde = factorAtenuacionActual;
   factorAtenuacionHasta = factorAtenuacionActual;
   cambioLecturaLuces = millis();
-  Serial.println("Consola WROOM-32E v0.9.3 - CORTESIA + ADS1115 + DS2413 + DEEP SLEEP CONFIGURABLE");
+  Serial.println("Consola WROOM-32E v0.9.4 - CORTESIA + ADS1115 + DS2413 + LIGHT/DEEP SLEEP (PRUEBA)");
+  Serial.printf("Modo de reposo: %s Sleep tras %lu min (SLEEP_MODE,LIGHT|DEEP para cambiarlo)\n",
+                modoSleep == MODO_SLEEP_LIGHT ? "Light" : "Deep", (unsigned long)tiempoDeepSleepMin);
 
 // Inicialización del sensor ambiental exterior SHT40.
   Wire.begin(SHT40_SDA_PIN, SHT40_SCL_PIN);
@@ -4890,21 +5288,24 @@ void setup() {
 
   // GPIO1/TXD0 pasa a PWM únicamente después de finalizar el diagnóstico serie y el arranque.
   // para habilitar el diagnóstico por el monitor del puerto serie hay que comentar el siguiente bloque 
-  /*
+
   Serial.end();
+  ledAmbientePWM = true;
   pinMode(PIN_LED_AMBIENTE, OUTPUT);
   if (ledcAttach(PIN_LED_AMBIENTE, PWM_FRECUENCIA_LUCES, PWM_RESOLUCION_LUCES)) {
-    ledcWrite(PIN_LED_AMBIENTE, 0);
+    ledcWrite(PIN_LED_AMBIENTE, pwmAmbienteActual);
   } else {
     digitalWrite(PIN_LED_AMBIENTE, LOW);
   }
-  */
+  
   // hasta aquí
 }
 
 // ---------- Loop ----------
 void loop() {
+  leerOrdenesSerie();
   procesarOrdenBLE();
+  guardarAmbientePendiente(false);
   actualizarPublicacionConfiguracionBLE();
   if (bleEstadoPendiente) {
     bleEstadoPendiente = false;

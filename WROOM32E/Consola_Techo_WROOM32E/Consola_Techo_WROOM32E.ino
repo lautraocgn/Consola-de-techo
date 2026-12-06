@@ -1681,7 +1681,7 @@ void cargarConfiguracionLucesCortesia() {
   
   // PRUEBA: forzar Light Sleep a 1 minuto. Quitar estas dos líneas después de las pruebas.
   tiempoDeepSleepMin = 1;
-  modoSleep = MODO_SLEEP_DEEP;
+  modoSleep = MODO_SLEEP_LIGHT;
 }
 
 // Guarda los ajustes actuales de cortesia y brillo de las luces.
@@ -4844,19 +4844,16 @@ if (DIAG_ENTRADAS_VEHICULO) {
     solicitudManualLuz[i] = false;
     botonesLuz[i].luzEncendida = false;
     // Mantener físicamente la compuerta MOSFET en LOW durante Deep Sleep.
-        fijarPinBajoParaDormir(PIN_PWM_LUCES[i]); // sin PWM, LOW firme y retenido
+    gpio_hold_en((gpio_num_t)PIN_PWM_LUCES[i]);
   }
-  fijarPinBajoParaDormir(TFT_BL);
+  ledcWrite(TFT_BL, 0);
+  gpio_hold_en((gpio_num_t)TFT_BL);
+  gpio_deep_sleep_hold_en();
 if (DIAG_ENTRADAS_VEHICULO) {
   Serial.printf("%lu min sin puerta/contacto: luces OFF, pantalla OFF; Deep Sleep (wake GPIO32 LOW)\n",
                 (unsigned long)tiempoDeepSleepMin);
-    Serial.flush();
+  Serial.flush();
 }
-  // Pantalla en reposo y LED ambiente (GPIO1/TX) apagado durante el Deep Sleep.
-  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) gfx->displayOff(); // NV3007: DISPOFF + SLPIN
-    Serial.end();
-  fijarPinBajoParaDormir(PIN_LED_AMBIENTE);
-  gpio_deep_sleep_hold_en(); // después de fijar todos los pines
   esp_deep_sleep_start();
 }
 
@@ -5140,7 +5137,6 @@ void setup() {
   for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i) // Numero de luces de cortesia que gestiona el sistema.
     gpio_hold_dis((gpio_num_t)PIN_PWM_LUCES[i]);
   gpio_hold_dis((gpio_num_t)TFT_BL);
-  gpio_hold_dis((gpio_num_t)PIN_LED_AMBIENTE); // retenido en LOW durante el Deep Sleep
 
   // Capturar primero la causa del reset: EXT0 identifica el desbloqueo que despierta.
   despertarPorDesbloqueo = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0);

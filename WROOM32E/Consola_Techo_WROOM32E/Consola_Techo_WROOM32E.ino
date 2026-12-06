@@ -26,7 +26,15 @@
 extern Preferences preferencias;
 extern bool preferenciasDisponibles;
 // ==================================================
-// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.5 CICLO DE USO + PANTALLA + DEEP SLEEP + DS2413
+// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.6 CICLO DE USO + PANTALLA + DEEP SLEEP + DS2413
+// Cambios v0.9.6 (base v0.9.5, sin modificar; esto es una copia nueva):
+//  - Estado "vehículo bloqueado" (solo lo borra el desbloqueo). La cuenta a Deep Sleep arranca solo
+//    con vehículo bloqueado, sin contacto y con la puerta cerrada; se rearma al volver a reposo.
+//  - Bloqueo con puerta abierta: la cuenta empieza al cerrar la puerta.
+//  - Bloqueo con contacto ON: queda pendiente; contacto OFF solo deja el respaldo; abrir y cerrar
+//    una puerta sin contacto lo convierte en bloqueo válido (cierra ciclo y cuenta).
+//  - El botón de pantalla no reabre el ciclo (sin bienvenida con el ciclo cerrado; el sleep llega igual).
+//  - Tiempos de luces por defecto definitivos (30 s, 10 s, 5 min, 30 s, 30 s).
 // Cambios v0.9.5 (base v0.9.4 DEEP, sin modificar; esto es una copia nueva):
 //  - Ciclo de utilización: empieza con desbloqueo (o arranque) y termina con bloqueo.
 //  - La bienvenida solo se muestra en el primer encendido de pantalla de cada ciclo.
@@ -191,11 +199,11 @@ static constexpr uint32_t MAX_DEEP_SLEEP_MIN = 7UL * 24UL * 60UL; // 7 días (ca
 // Pantalla: apagado tras contacto OFF y tras encendido manual sin contacto.
 static constexpr uint32_t TIEMPO_APAGADO_PANTALLA_MS = 60000;
 
-static constexpr uint32_t DEFAULT_CORTESIA_DESBLOQUEO_MS = 3000; //30000; // Duracion de la cortesia de luces tras detectar el desbloqueo.
-static constexpr uint32_t DEFAULT_TEMPORIZADOR_BLOQUEO_MS = 2000; //10000; // Tiempo que mantiene las luces solicitadas antes de apagarlas tras bloquear.
-static constexpr uint32_t DEFAULT_MAX_PUERTA_MS = 4000; //300000; // tiempo máximo durante el que la lógica de apertura de puerta mantiene activa la cortesía
-static constexpr uint32_t DEFAULT_RETARDO_CIERRE_PUERTA_MS = 3000; //30000; // Retardo de apagado que comienza al cerrar la puerta.
-static constexpr uint32_t DEFAULT_CORTESIA_CONTACTO_MS = 3000; //30000; // Duracion de la cortesia cuando se retira el contacto.
+static constexpr uint32_t DEFAULT_CORTESIA_DESBLOQUEO_MS = 30000; // Duracion de la cortesia de luces tras detectar el desbloqueo.
+static constexpr uint32_t DEFAULT_TEMPORIZADOR_BLOQUEO_MS = 10000; // Tiempo que mantiene las luces solicitadas antes de apagarlas tras bloquear.
+static constexpr uint32_t DEFAULT_MAX_PUERTA_MS = 300000; // tiempo máximo durante el que la lógica de apertura de puerta mantiene activa la cortesía
+static constexpr uint32_t DEFAULT_RETARDO_CIERRE_PUERTA_MS = 30000; // Retardo de apagado que comienza al cerrar la puerta.
+static constexpr uint32_t DEFAULT_CORTESIA_CONTACTO_MS = 30000; // Duracion de la cortesia cuando se retira el contacto.
 static constexpr uint32_t DEFAULT_TEMPORIZADOR_MANUAL_MS = 600000; // Tiempo que dura una solicitud manual de encendido antes de expirar.
 static constexpr uint32_t DEFAULT_FADE_IN_LUCES_MS = 500; // Tiempo que dura la subida gradual de brillo al encender las luces.
 static constexpr uint32_t DEFAULT_FADE_OUT_LUCES_MS = 500; // Tiempo que dura la bajada gradual de brillo al apagar las luces.
@@ -298,6 +306,8 @@ bool sleepPorBloqueoActivo = false;    // Cuenta bloqueo -> Deep Sleep en marcha
 uint32_t inicioSleepPorBloqueo = 0;
 bool temporizadorPantallaActivo = false; // Apagado de pantalla a 60 s (contacto OFF o encendido manual)
 uint32_t inicioTemporizadorPantalla = 0;
+bool vehiculoBloqueado = false;           // Bloqueo válido (sin contacto). Solo lo borra el desbloqueo.
+bool bloqueoConContactoPendiente = false; // Bloqueo recibido con contacto ON: se valida al cerrar la puerta
 uint32_t ultimaPublicacionTiempoRestanteLuces = 0;
 
 // Aplica directamente el PWM a una luz y registra ese valor como salida actual del fade.
@@ -4357,10 +4367,10 @@ void iniciarTemporizadorPantalla(uint32_t ahora) {
 }
 
 // Enciende la pantalla: bienvenida si es el primer encendido del ciclo, interfaz normal si no.
-void encenderPantallaCiclo(const char *origen) {
+void encenderPantallaCiclo(const char *origen, bool abreCiclo = true) {
   if (!pantallaApagada) return;
-  if (!cicloAbierto) abrirCicloUtilizacion(origen); // Uso del vehículo sin desbloqueo previo
-  if (!bienvenidaMostradaCiclo) {
+  if (!cicloAbierto && abreCiclo) abrirCicloUtilizacion(origen); // Contacto sin desbloqueo previo (llave mecánica)
+  if (cicloAbierto && !bienvenidaMostradaCiclo) {
     bienvenidaMostradaCiclo = true;
     pantallaApagada = false;
     esperaLiberacionApagado = false;
@@ -4484,7 +4494,7 @@ void gestionarBotones() {
     return;
   }
   if (pantallaApagada && botonesEstables != BTN_NINGUNO) {
-    encenderPantallaCiclo("boton");
+    encenderPantallaCiclo("boton", false); // El botón no reabre el ciclo: tras el bloqueo, el sleep llega igual
     bloqueadoTrasDespertar = true; // La pulsación que enciende no ejecuta su función
     if (!contactoActivo) iniciarTemporizadorPantalla(ahora);
     return;
@@ -4793,6 +4803,14 @@ if (DIAG_ENTRADAS_VEHICULO) {
 }
 }
 
+// Arranca la cuenta a Deep Sleep si el vehículo está bloqueado, sin contacto y con la puerta cerrada.
+void armarSleepPorBloqueo(uint32_t ahora, const char *origen) {
+  if (!vehiculoBloqueado || contactoActivo || puertaAbierta) return;
+  sleepPorBloqueoActivo = true;
+  inicioSleepPorBloqueo = ahora;
+  Serial.printf("Deep Sleep en %lu s (%s), y con las luces apagadas\n", (unsigned long)retardoSleepBloqueoS, origen);
+}
+
 // Detecta los pulsos de bloqueo y desbloqueo en sus entradas separadas.
 void gestionarEntradaCierreCentralizado(uint32_t ahora) {
   const bool desbloqueoLeido = (digitalRead(PIN_UNLOCK) == NIVEL_DESBLOQUEO_ACTIVO);
@@ -4801,17 +4819,21 @@ void gestionarEntradaCierreCentralizado(uint32_t ahora) {
     registrarDesbloqueo(ahora, "GPIO32 desbloqueo");
     if (sleepPorBloqueoActivo) Serial.println("Cuenta a Deep Sleep cancelada: desbloqueo");
     sleepPorBloqueoActivo = false;
+    vehiculoBloqueado = false;
+    bloqueoConContactoPendiente = false;
     abrirCicloUtilizacion("desbloqueo");
   }
   if (actualizarEntradaFiltrada(entradaBloqueo, bloqueoLeido, ahora, DEBOUNCE_CIERRE_MS)) {
     registrarBloqueo(ahora);
     if (contactoActivo) {
-      Serial.println("Bloqueo con contacto activo: no cierra el ciclo ni cuenta para Deep Sleep");
+      bloqueoConContactoPendiente = true;
+      Serial.println("Bloqueo con contacto activo: no cierra el ciclo; cuenta solo tras abrir y cerrar una puerta");
     } else {
+      vehiculoBloqueado = true;
+      bloqueoConContactoPendiente = false;
       cerrarCicloUtilizacion();
-      sleepPorBloqueoActivo = true;
-      inicioSleepPorBloqueo = ahora;
-      Serial.printf("Bloqueo: Deep Sleep en %lu s (y con las luces apagadas)\n", (unsigned long)retardoSleepBloqueoS);
+      armarSleepPorBloqueo(ahora, "bloqueo");
+      if (puertaAbierta) Serial.println("Bloqueo con puerta abierta: la cuenta empieza al cerrarla");
     }
   }
 }
@@ -4872,6 +4894,15 @@ if (DIAG_ENTRADAS_VEHICULO) {
     Serial.printf("Entrada puerta: %s\n", puertaAbierta ? "ABIERTA" : "CERRADA");
 }
   }
+
+  // Rearme de la cuenta a Deep Sleep al volver a reposo (puerta cerrada / contacto OFF).
+  if (cambioPuerta && !puertaAbierta && bloqueoConContactoPendiente && !contactoActivo) {
+    bloqueoConContactoPendiente = false; // Bloqueo con contacto + puerta abierta y cerrada = bloqueo válido
+    vehiculoBloqueado = true;
+    cerrarCicloUtilizacion();
+  }
+  if ((cambioPuerta && !puertaAbierta) || (cambioContacto && !contactoActivo))
+    armarSleepPorBloqueo(ahora, cambioPuerta ? "puerta cerrada" : "contacto OFF");
 
   if (ahora - ultimoDiagnosticoEntradas >= INTERVALO_DIAGNOSTICO_ENTRADAS_MS) {
     ultimoDiagnosticoEntradas = ahora;
@@ -5138,7 +5169,7 @@ void setup() {
   factorAtenuacionDesde = factorAtenuacionActual;
   factorAtenuacionHasta = factorAtenuacionActual;
   cambioLecturaLuces = millis();
-  Serial.println("Consola WROOM-32E v0.9.5 - CICLO DE USO + PANTALLA + DEEP SLEEP + DS2413");
+  Serial.println("Consola WROOM-32E v0.9.6 - CICLO DE USO + PANTALLA + DEEP SLEEP + DS2413");
   Serial.printf("Arranque por %s (veces dormido: %lu)\n", nombreCausaWake(causaArranque), (unsigned long)contadorDeepSleep);
 
 // Inicialización del sensor ambiental exterior SHT40.

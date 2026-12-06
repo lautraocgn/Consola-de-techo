@@ -21,23 +21,26 @@
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
 #include <OneWire.h> // Paul Stoffregen, para los dos DS2413 (contacto, luces, puerta, bloqueo)
-#include <esp_timer.h>   // v0.9.4: medir cuánto tiempo duerme el Light Sleep
-#include <esp_bt.h>      // v0.9.4: apagar el controlador BT antes del Light Sleep (opcional)
-#include <esp_bt_main.h> // v0.9.4: apagar Bluedroid antes del Light Sleep (opcional)
 
 // Declaraciones anticipadas de NVS usadas por funciones anteriores a su definición.
 extern Preferences preferencias;
 extern bool preferenciasDisponibles;
 // ==================================================
-// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.4 LIGHT SLEEP (PRUEBA) + DEEP SLEEP + DS2413
-// Cambios v0.9.4 (base v0.9.3, sin modificar; esto es una copia nueva):
-//  - Modo de reposo elegible: Light Sleep (por defecto en esta versión) o Deep Sleep.
-//    BLE: SLEEP_MODE,LIGHT | SLEEP_MODE,DEEP | SLEEP_MODE_GET (NVS "slpModo").
-//  - Light Sleep: wake por GPIO32 LOW (wake GPIO de nivel), el programa continúa donde estaba.
-//  - SLEEP_NOW (dormir ya, para medir consumo) y SLEEP_STATS (veces, causa y duración del último).
-//  - Las órdenes también se pueden escribir en el monitor serie (115200, fin de línea LF).
-//  - Antes de dormir: pantalla NV3007 en DISPOFF + SLPIN, retroiluminación y luces a 0 con hold.
-// Cambios v0.9.3 (base v0.9.2):
+// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.5 CICLO DE USO + PANTALLA + DEEP SLEEP + DS2413
+// Cambios v0.9.5 (base v0.9.4 DEEP, sin modificar; esto es una copia nueva):
+//  - Ciclo de utilización: empieza con desbloqueo (o arranque) y termina con bloqueo.
+//  - La bienvenida solo se muestra en el primer encendido de pantalla de cada ciclo.
+//  - El arranque y el desbloqueo dejan la pantalla APAGADA. Se enciende con contacto ON o un botón de pantalla.
+//  - Contacto OFF -> pantalla se apaga a los 60 s. Encendido por botón sin contacto -> 60 s, cada pulsación reinicia.
+//  - Bloqueo (sin contacto) -> cuenta SLEEP_DELAY_S (60 s por defecto) -> espera a que las 4 luces estén
+//    apagadas -> Deep Sleep. Desbloqueo, puerta abierta o contacto ON cancelan la cuenta.
+//  - Respaldo: Deep Sleep tras 12 h sin puerta/contacto aunque no llegue bloqueo (SLEEP_TIMEOUT_MIN).
+//  - Se elimina el Light Sleep (queda en la rama prueba/light-sleep-v0.9.4 de GitHub).
+//  - BLE/serie: SLEEP_DELAY_S,<s> | SLEEP_TIMEOUT_MIN,<min> | SLEEP_GET | SLEEP_NOW | SLEEP_STATS
+// Cambios v0.9.4 (base v0.9.3):
+//  - SLEEP_NOW, órdenes por monitor serie, pantalla NV3007 en DISPOFF + SLPIN antes de dormir,
+//    pines de luces/retroiluminación/LED ambiente en LOW retenido durante el sueño.
+// Cambios v0.9.3 (base v0.9.2):// Cambios v0.9.3 (base v0.9.2):
 //  - Bloqueo y desbloqueo en entradas digitales separadas (antes: un solo hilo ADC en GPIO32).
 //  - Desbloqueo en GPIO32 (RTC_GPIO9) = única entrada directa y fuente de wake EXT0 desde Deep Sleep.
 //  - Dos DS2413 en un único bus 1-Wire en GPIO33, identificados por su ROM de 64 bits:
@@ -45,6 +48,7 @@ extern bool preferenciasDisponibles;
 //      Módulo 2: PIOA = puerta,   PIOB = bloqueo
 //  - GPIO2, GPIO15 y GPIO39 quedan libres.
 //  - Tiempo de inactividad antes de Deep Sleep configurable por BLE (SLEEP_TIMEOUT_MIN) y guardado en NVS.
+//    (v0.9.5: pasa a ser solo el respaldo de 12 h)
 // Pantalla NV3007: 428 x 142; composición completa de borde a borde
 // Fondo estático; refresco por regiones solo cuando cambian los datos
 // BRILLO/MODO: escalera ADC GPIO36; LDR ADC GPIO34
@@ -174,29 +178,18 @@ static constexpr uint32_t INTERVALO_DIAGNOSTICO_ENTRADAS_MS = 1000; // Intervalo
 static constexpr uint32_t DEBOUNCE_CIERRE_MS = 50; // >= debounce puerta/contacto para resolver prioridades simultaneas
 static constexpr uint32_t INTERVALO_LECTURA_DS2413_MS = 15; // Se lee un módulo cada 15 ms, alternando (cada módulo cada 30 ms; una lectura ~7 ms)
 
-// Deep Sleep: tiempo de inactividad configurable desde LTR Connect (SLEEP_TIMEOUT_MIN,<minutos>).
-// Solo puerta y contacto reinician el contador (apartado 10.1). Valor guardado en NVS ("slpMin").
-static constexpr uint32_t DEFAULT_DEEP_SLEEP_MIN = 48UL * 60UL; // 48 h
+// Deep Sleep (v0.9.5)
+// 1) Principal: bloqueo -> SLEEP_DELAY_S,<segundos> (NVS "slpDly") -> luces apagadas -> Deep Sleep.
+static constexpr uint32_t DEFAULT_RETARDO_SLEEP_BLOQUEO_S = 60;
+static constexpr uint32_t MIN_RETARDO_SLEEP_BLOQUEO_S = 10;
+static constexpr uint32_t MAX_RETARDO_SLEEP_BLOQUEO_S = 3600;
+// 2) Respaldo: sin bloqueo, Deep Sleep tras SLEEP_TIMEOUT_MIN,<minutos> sin puerta/contacto (NVS "slpResp").
+//    Clave NVS nueva para no heredar el valor de pruebas de la v0.9.4 ("slpMin").
+static constexpr uint32_t DEFAULT_DEEP_SLEEP_MIN = 12UL * 60UL; // 12 h
 static constexpr uint32_t MIN_DEEP_SLEEP_MIN = 1;               // 1 minuto (útil para pruebas)
 static constexpr uint32_t MAX_DEEP_SLEEP_MIN = 7UL * 24UL * 60UL; // 7 días (cabe en millis() sin desbordar)
-
-// Light Sleep (v0.9.4, PRUEBA). El mismo tiempo de inactividad (slpMin) vale para los dos modos.
-// Modo guardado en NVS ("slpModo"): 0 = Deep Sleep, 1 = Light Sleep.
-static constexpr uint8_t MODO_SLEEP_DEEP = 0;
-static constexpr uint8_t MODO_SLEEP_LIGHT = 1;
-static constexpr uint8_t DEFAULT_MODO_SLEEP = MODO_SLEEP_LIGHT;
-// Despertar periódico por temporizador SOLO para pruebas (0 = desactivado). Si se activa, cada N s
-// despierta, escribe una línea por serie y vuelve a dormir sin encender nada (comprueba el ciclo sin tocar GPIO32).
-static constexpr uint32_t LIGHT_SLEEP_TIMER_PRUEBA_S = 0;
-// Bluetooth durante el Light Sleep:
-//  false = el controlador BT queda habilitado; se desconecta el móvil y se para el anuncio. Al despertar se vuelve a anunciar.
-//  true  = se apagan Bluedroid y el controlador BT antes de dormir. Al despertar por GPIO32 se reinicia el ESP32
-//          (esp_restart), porque el servidor GATT no se puede recrear en caliente de forma fiable.
-//          Sirve para comparar el consumo mínimo sin radio.
-static constexpr bool LIGHT_SLEEP_APAGAR_BT = true;
-// Mandar a la pantalla DISPOFF + SLPIN antes de dormir y SLPOUT + DISPON al despertar.
-static constexpr bool LIGHT_SLEEP_PANTALLA_EN_SLEEP = true;
-static constexpr uint32_t MARCA_WAKE_LIGHT_SLEEP = 0x4C53574BUL; // "LSWK": wake por GPIO32 antes de un esp_restart
+// Pantalla: apagado tras contacto OFF y tras encendido manual sin contacto.
+static constexpr uint32_t TIEMPO_APAGADO_PANTALLA_MS = 60000;
 
 static constexpr uint32_t DEFAULT_CORTESIA_DESBLOQUEO_MS = 3000; //30000; // Duracion de la cortesia de luces tras detectar el desbloqueo.
 static constexpr uint32_t DEFAULT_TEMPORIZADOR_BLOQUEO_MS = 2000; //10000; // Tiempo que mantiene las luces solicitadas antes de apagarlas tras bloquear.
@@ -293,10 +286,18 @@ uint32_t inicioCortesiaRetiradaContacto = 0;
 bool puertaAbierta = false;
 bool contactoActivo = false;
 uint32_t ultimaActividadVehiculoMs = 0;
-uint32_t tiempoDeepSleepMin = DEFAULT_DEEP_SLEEP_MIN; // Inactividad antes de Deep Sleep, en minutos.
-uint8_t modoSleep = DEFAULT_MODO_SLEEP;             // v0.9.4: MODO_SLEEP_DEEP o MODO_SLEEP_LIGHT
-bool solicitudSleepInmediato = false;              // v0.9.4: orden SLEEP_NOW pendiente
-RTC_NOINIT_ATTR uint32_t marcaWakeLightSleep;      // v0.9.4: sobrevive a esp_restart (variante BT apagado)
+uint32_t tiempoDeepSleepMin = DEFAULT_DEEP_SLEEP_MIN; // Respaldo: inactividad antes de Deep Sleep, en minutos.
+uint32_t retardoSleepBloqueoS = DEFAULT_RETARDO_SLEEP_BLOQUEO_S; // Bloqueo -> Deep Sleep, en segundos.
+bool solicitudSleepInmediato = false;              // Orden SLEEP_NOW pendiente
+RTC_DATA_ATTR uint32_t contadorDeepSleep = 0;      // Veces que ha dormido desde que se alimentó la placa
+esp_sleep_wakeup_cause_t causaArranque = ESP_SLEEP_WAKEUP_UNDEFINED;
+// Ciclo de utilización (v0.9.5)
+bool cicloAbierto = true;              // El arranque abre ciclo
+bool bienvenidaMostradaCiclo = false;  // Pertenece al ciclo, no al estado de la pantalla
+bool sleepPorBloqueoActivo = false;    // Cuenta bloqueo -> Deep Sleep en marcha
+uint32_t inicioSleepPorBloqueo = 0;
+bool temporizadorPantallaActivo = false; // Apagado de pantalla a 60 s (contacto OFF o encendido manual)
+uint32_t inicioTemporizadorPantalla = 0;
 uint32_t ultimaPublicacionTiempoRestanteLuces = 0;
 
 // Aplica directamente el PWM a una luz y registra ese valor como salida actual del fade.
@@ -952,7 +953,6 @@ BLECharacteristic *pCharControl = nullptr;
 BLECharacteristic *pCharState = nullptr;
 bool deviceConnected = false;
 volatile bool bleEstadoPendiente = false;
-volatile bool entrandoEnLightSleep = false; // v0.9.4: evita que onDisconnect vuelva a anunciar mientras se duerme
 
 // El callback BLE solo copia la orden. La lógica de pantalla/NVS se ejecuta en loop().
 static portMUX_TYPE bleCommandMux = portMUX_INITIALIZER_UNLOCKED;
@@ -1672,16 +1672,13 @@ void cargarConfiguracionLucesCortesia() {
     configLucesCortesia.pwm[i] = valor;
     botonesLuz[i].brillo = valor;
   }
-  tiempoDeepSleepMin = preferencias.getUInt("slpMin", DEFAULT_DEEP_SLEEP_MIN);
+  tiempoDeepSleepMin = preferencias.getUInt("slpResp", DEFAULT_DEEP_SLEEP_MIN);
   if (tiempoDeepSleepMin < MIN_DEEP_SLEEP_MIN || tiempoDeepSleepMin > MAX_DEEP_SLEEP_MIN)
     tiempoDeepSleepMin = DEFAULT_DEEP_SLEEP_MIN;
-    modoSleep = preferencias.getUChar("slpModo", DEFAULT_MODO_SLEEP);
-    pwmAmbienteActual = preferencias.getUChar("ambPwm", 0);
-  if (modoSleep != MODO_SLEEP_DEEP && modoSleep != MODO_SLEEP_LIGHT) modoSleep = DEFAULT_MODO_SLEEP;
-  
-  // PRUEBA: forzar Light Sleep a 1 minuto. Quitar estas dos líneas después de las pruebas.
-  tiempoDeepSleepMin = 1;
-  modoSleep = MODO_SLEEP_DEEP;
+  retardoSleepBloqueoS = preferencias.getUInt("slpDly", DEFAULT_RETARDO_SLEEP_BLOQUEO_S);
+  if (retardoSleepBloqueoS < MIN_RETARDO_SLEEP_BLOQUEO_S || retardoSleepBloqueoS > MAX_RETARDO_SLEEP_BLOQUEO_S)
+    retardoSleepBloqueoS = DEFAULT_RETARDO_SLEEP_BLOQUEO_S;
+  pwmAmbienteActual = preferencias.getUChar("ambPwm", 0);
 }
 
 // Guarda los ajustes actuales de cortesia y brillo de las luces.
@@ -3147,7 +3144,7 @@ class ServerCallbacks : public BLEServerCallbacks {
     deviceConnected = false;
     diagnosticoMagneticoActivo = false;
     Serial.println("Móvil desconectado; diagnóstico magnético detenido");
-    if (!entrandoEnLightSleep) server->startAdvertising();
+    server->startAdvertising();
   }
 };
 
@@ -3695,7 +3692,8 @@ void enviarConfiguracionBLE(uint8_t indice) {
     case 5: snprintf(msg, sizeof(msg), "CFG,TILT_LONG_ENABLED,%u", alarmaLongitudinalHabilitada ? 1 : 0); break;
     case 6: snprintf(msg, sizeof(msg), "CFG,TILT_LAT_ENABLED,%u", alarmaLateralHabilitada ? 1 : 0); break;
     case 7: snprintf(msg, sizeof(msg), "CFG,MAG_OFFSET,%.2f", offsetRumboManual); break;
-    case 8: snprintf(msg, sizeof(msg), "CFG,SLEEP_TIMEOUT_MIN,%lu", (unsigned long)tiempoDeepSleepMin); break;
+    case 8: snprintf(msg, sizeof(msg), "CFG,SLEEP_DELAY_S,%lu", (unsigned long)retardoSleepBloqueoS); break;
+    case 9: snprintf(msg, sizeof(msg), "CFG,SLEEP_TIMEOUT_MIN,%lu", (unsigned long)tiempoDeepSleepMin); break;
     default: return;
   }
   pCharState->setValue(msg);
@@ -3714,7 +3712,7 @@ void actualizarPublicacionConfiguracionBLE() {
   if (ultimaPublicacionConfig != 0 && ahora - ultimaPublicacionConfig < 60) return;
   enviarConfiguracionBLE(indicePublicacionConfig++);
   ultimaPublicacionConfig = ahora;
-  if (indicePublicacionConfig >= 9) publicacionConfigPendiente = false;
+  if (indicePublicacionConfig >= 10) publicacionConfigPendiente = false;
 }
 
 bool parsearFloatEstricto(const char *texto, float &valor) {
@@ -3726,7 +3724,6 @@ bool parsearFloatEstricto(const char *texto, float &valor) {
 
 void descartarAlarmasInclinacion();
 void publicarDeepSleepBLE();
-void publicarModoSleepBLE();
 void publicarEstadisticasSleepBLE();
 void publicarDS2413BLE();
 void ds2413AsignarAutomaticamente(bool guardar);
@@ -3803,23 +3800,22 @@ if (DIAG_MAGNETOMETRO_INCLINACION) {
     publicarDS2413BLE();
     return;
   }
-  // ---- Light Sleep (v0.9.4) ----
-  if (strcmp(comando, "SLEEP_MODE,LIGHT") == 0 || strcmp(comando, "SLEEP_MODE,DEEP") == 0) {
-    if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
-    modoSleep = (comando[11] == 'L') ? MODO_SLEEP_LIGHT : MODO_SLEEP_DEEP;
-    preferencias.putUChar("slpModo", modoSleep);
-    publicarModoSleepBLE();
-    return;
-  }
-  if (strcmp(comando, "SLEEP_MODE_GET") == 0) { publicarModoSleepBLE(); return; }
+  // ---- Deep Sleep (v0.9.5) ----
   if (strcmp(comando, "SLEEP_STATS") == 0) { publicarEstadisticasSleepBLE(); return; }
   if (strcmp(comando, "SLEEP_NOW") == 0) {
     solicitudSleepInmediato = true;
-    Serial.printf("SLEEP_NOW recibido: entra en %s Sleep en el siguiente ciclo\n",
-                  modoSleep == MODO_SLEEP_LIGHT ? "Light" : "Deep");
+    Serial.println("SLEEP_NOW recibido: entra en Deep Sleep en el siguiente ciclo");
     return;
   }
   if (strcmp(comando, "SLEEP_GET") == 0) {
+    publicarDeepSleepBLE();
+    return;
+  }
+  if (extraerEnteroBLE(comando, "SLEEP_DELAY_S,", valor)) {
+    if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
+    if (valor < (int)MIN_RETARDO_SLEEP_BLOQUEO_S || valor > (int)MAX_RETARDO_SLEEP_BLOQUEO_S) { responderErrorBLE("SLEEP_RANGE"); return; }
+    retardoSleepBloqueoS = (uint32_t)valor;
+    preferencias.putUInt("slpDly", retardoSleepBloqueoS);
     publicarDeepSleepBLE();
     return;
   }
@@ -3827,7 +3823,7 @@ if (DIAG_MAGNETOMETRO_INCLINACION) {
     if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
     if (valor < (int)MIN_DEEP_SLEEP_MIN || valor > (int)MAX_DEEP_SLEEP_MIN) { responderErrorBLE("SLEEP_RANGE"); return; }
     tiempoDeepSleepMin = (uint32_t)valor;
-    preferencias.putUInt("slpMin", tiempoDeepSleepMin);
+    preferencias.putUInt("slpResp", tiempoDeepSleepMin);
     // El contador NO se reinicia (la actividad BLE no cuenta como actividad, apartado 10.1).
     publicarDeepSleepBLE();
     return;
@@ -4326,6 +4322,8 @@ void actualizarFadeAtenuacionLuces() {
 
 // Apaga la retroiluminacion y prepara la pantalla para el estado de reposo.
 void apagarPantalla() {
+  if (bienvenidaActiva) { bienvenidaActiva = false; faseBienvenida = 0; } // Bienvenida interrumpida: cuenta como mostrada
+  temporizadorPantallaActivo = false;
   pantallaApagada = true;
   esperaLiberacionApagado = true;
   brilloFadeActivo = false;
@@ -4338,6 +4336,65 @@ void despertarPantalla() {
   aplicarBrilloDirecto(brilloBancoActual());
   bloqueadoTrasDespertar = true;
   Serial.println("Pantalla despertada; liberar botones para habilitar acciones");
+}
+
+// ---------- Ciclo de utilización y pantalla (v0.9.5) ----------
+void abrirCicloUtilizacion(const char *origen) {
+  if (cicloAbierto) return; // Un segundo desbloqueo no abre otro ciclo
+  cicloAbierto = true;
+  bienvenidaMostradaCiclo = false;
+  Serial.printf("CICLO abierto (%s): la próxima vez que se encienda la pantalla habrá bienvenida\n", origen);
+}
+
+void cerrarCicloUtilizacion() {
+  cicloAbierto = false;
+  Serial.println("CICLO cerrado por bloqueo");
+}
+
+void iniciarTemporizadorPantalla(uint32_t ahora) {
+  temporizadorPantallaActivo = true;
+  inicioTemporizadorPantalla = ahora;
+}
+
+// Enciende la pantalla: bienvenida si es el primer encendido del ciclo, interfaz normal si no.
+void encenderPantallaCiclo(const char *origen) {
+  if (!pantallaApagada) return;
+  if (!cicloAbierto) abrirCicloUtilizacion(origen); // Uso del vehículo sin desbloqueo previo
+  if (!bienvenidaMostradaCiclo) {
+    bienvenidaMostradaCiclo = true;
+    pantallaApagada = false;
+    esperaLiberacionApagado = false;
+    brilloActualPWM = brilloBancoActual();
+    escribirBacklight(brilloActualPWM);
+    iniciarBienvenida();
+    Serial.printf("Pantalla encendida (%s) con bienvenida\n", origen);
+  } else {
+    despertarPantalla();
+    dibujarInterfaz();
+    Serial.printf("Pantalla encendida (%s) sin bienvenida\n", origen);
+  }
+}
+
+// Contacto ON/OFF: enciende la pantalla, o arranca 60 s para apagarla.
+void procesarContactoPantalla(bool activo, uint32_t ahora) {
+  if (activo) {
+    temporizadorPantallaActivo = false;
+    encenderPantallaCiclo("contacto ON");
+  } else if (!pantallaApagada) {
+    iniciarTemporizadorPantalla(ahora);
+    Serial.println("Contacto OFF: pantalla se apagará en 60 s");
+  }
+}
+
+// Apaga la pantalla al terminar su temporizador (nunca con contacto activo).
+void gestionarTemporizadorPantalla() {
+  if (!temporizadorPantallaActivo) return;
+  if (contactoActivo || pantallaApagada) { temporizadorPantallaActivo = false; return; }
+  if (millis() - inicioTemporizadorPantalla >= TIEMPO_APAGADO_PANTALLA_MS) {
+    Serial.println("Temporizador de pantalla cumplido");
+    apagarPantalla();
+    esperaLiberacionApagado = false; // No hay botón que esperar
+  }
 }
 
 // Lee la escalera ADC de botones y procesa las acciones detectadas.
@@ -4427,9 +4484,13 @@ void gestionarBotones() {
     return;
   }
   if (pantallaApagada && botonesEstables != BTN_NINGUNO) {
-    despertarPantalla();
+    encenderPantallaCiclo("boton");
+    bloqueadoTrasDespertar = true; // La pulsación que enciende no ejecuta su función
+    if (!contactoActivo) iniciarTemporizadorPantalla(ahora);
     return;
   }
+  // Cada pulsación con la pantalla encendida reinicia el temporizador de 60 s (si está en marcha).
+  if (temporizadorPantallaActivo && botonesEstables != BTN_NINGUNO) inicioTemporizadorPantalla = ahora;
   if (bloqueadoTrasDespertar) {
     if (botonesEstables == BTN_NINGUNO) bloqueadoTrasDespertar = false;
     return;
@@ -4678,6 +4739,8 @@ bool entradasVehiculoInicializadas = false;
 bool despertarPorDesbloqueo = false;
 bool avisoSleepAplazado = false;
 uint32_t tiempoRestanteDeepSleepMs();
+uint32_t tiempoRestanteSleepBloqueoMs();
+const char *nombreCausaWake(esp_sleep_wakeup_cause_t causa);
 
 EntradaFiltrada entradaDesbloqueo = {false, false, 0};
 EntradaFiltrada entradaBloqueo = {false, false, 0};
@@ -4725,8 +4788,8 @@ if (DIAG_ENTRADAS_VEHICULO) {
                 (unsigned)desbloqueoLeido, (unsigned)bloqueoLeido,
                 puertaAbierta ? "ABIERTA" : "CERRADA",
                 contactoActivo ? "ACTIVO" : "INACTIVO");
-  Serial.printf("Deep Sleep tras %lu min sin puerta/contacto (wake: desbloqueo G32 LOW)\n",
-                (unsigned long)tiempoDeepSleepMin);
+  Serial.printf("Deep Sleep: %lu s tras bloqueo; respaldo %lu min sin puerta/contacto (wake: desbloqueo G32 LOW)\n",
+                (unsigned long)retardoSleepBloqueoS, (unsigned long)tiempoDeepSleepMin);
 }
 }
 
@@ -4734,10 +4797,23 @@ if (DIAG_ENTRADAS_VEHICULO) {
 void gestionarEntradaCierreCentralizado(uint32_t ahora) {
   const bool desbloqueoLeido = (digitalRead(PIN_UNLOCK) == NIVEL_DESBLOQUEO_ACTIVO);
   const bool bloqueoLeido = ds2413BloqueoLeido;
-  if (actualizarEntradaFiltrada(entradaDesbloqueo, desbloqueoLeido, ahora, DEBOUNCE_CIERRE_MS))
+  if (actualizarEntradaFiltrada(entradaDesbloqueo, desbloqueoLeido, ahora, DEBOUNCE_CIERRE_MS)) {
     registrarDesbloqueo(ahora, "GPIO32 desbloqueo");
-  if (actualizarEntradaFiltrada(entradaBloqueo, bloqueoLeido, ahora, DEBOUNCE_CIERRE_MS))
+    if (sleepPorBloqueoActivo) Serial.println("Cuenta a Deep Sleep cancelada: desbloqueo");
+    sleepPorBloqueoActivo = false;
+    abrirCicloUtilizacion("desbloqueo");
+  }
+  if (actualizarEntradaFiltrada(entradaBloqueo, bloqueoLeido, ahora, DEBOUNCE_CIERRE_MS)) {
     registrarBloqueo(ahora);
+    if (contactoActivo) {
+      Serial.println("Bloqueo con contacto activo: no cierra el ciclo ni cuenta para Deep Sleep");
+    } else {
+      cerrarCicloUtilizacion();
+      sleepPorBloqueoActivo = true;
+      inicioSleepPorBloqueo = ahora;
+      Serial.printf("Bloqueo: Deep Sleep en %lu s (y con las luces apagadas)\n", (unsigned long)retardoSleepBloqueoS);
+    }
+  }
 }
 
 // Actualiza las entradas de puerta, contacto y cierre centralizado.
@@ -4769,6 +4845,12 @@ void gestionarEntradasVehiculo() {
     puertaAbierta = nuevaPuerta;
     contactoActivo = nuevoContacto;
     ultimaActividadVehiculoMs = ahora; // Solo puerta/contacto reinician el contador de Deep Sleep.
+    // Puerta abierta o contacto ON cancelan la cuenta bloqueo -> Deep Sleep.
+    if (sleepPorBloqueoActivo && ((cambioPuerta && puertaAbierta) || (cambioContacto && contactoActivo))) {
+      sleepPorBloqueoActivo = false;
+      Serial.println("Cuenta a Deep Sleep cancelada: puerta abierta o contacto ON");
+    }
+    if (cambioContacto) procesarContactoPantalla(contactoActivo, ahora);
 
     // El contacto se resuelve antes de bloqueo/desbloqueo para que su inhibición
     // prevalezca si los eventos coinciden dentro de la ventana de antirrebote.
@@ -4795,12 +4877,13 @@ if (DIAG_ENTRADAS_VEHICULO) {
     ultimoDiagnosticoEntradas = ahora;
 if (DIAG_ENTRADAS_VEHICULO) {
     const uint32_t restanteS = tiempoRestanteDeepSleepMs() / 1000UL;
-    Serial.printf("Entradas: desbl=%u bloq=%u | puerta=%u | contacto=%u luces=%u | M1 %s (err %lu) M2 %s (err %lu) | sleep en %lu s\n",
+    const long restanteBloqueoS = sleepPorBloqueoActivo ? (long)(tiempoRestanteSleepBloqueoMs() / 1000UL) : -1L;
+    Serial.printf("Entradas: desbl=%u bloq=%u | puerta=%u | contacto=%u luces=%u | M1 %s (err %lu) M2 %s (err %lu) | ciclo=%u | sleep bloqueo %ld s, respaldo %lu s\n",
                   (unsigned)entradaDesbloqueo.estable, (unsigned)entradaBloqueo.estable,
                   (unsigned)puertaAbierta, (unsigned)contactoActivo, (unsigned)ds2413LucesLeidas,
                   ds2413LecturaValida[0] ? "OK" : "ERR", (unsigned long)ds2413Errores[0],
                   ds2413LecturaValida[1] ? "OK" : "ERR", (unsigned long)ds2413Errores[1],
-                  (unsigned long)restanteS);
+                  (unsigned)cicloAbierto, restanteBloqueoS, (unsigned long)restanteS);
 }
   }
 }
@@ -4814,12 +4897,45 @@ uint32_t tiempoRestanteDeepSleepMs() {
   return transcurrido >= limite ? 0 : limite - transcurrido;
 }
 
-// Respuesta BLE: CFG,SLEEP_TIMEOUT_MIN,<minutos>,<segundos_restantes>
+uint32_t tiempoRestanteSleepBloqueoMs() {
+  const uint32_t transcurrido = millis() - inicioSleepPorBloqueo;
+  const uint32_t limite = retardoSleepBloqueoS * 1000UL;
+  return transcurrido >= limite ? 0 : limite - transcurrido;
+}
+
+bool todasLasLucesApagadas() {
+  for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i)
+    if (fadesLuz[i].activo || fadesLuz[i].salida != 0) return false;
+  return true;
+}
+
+// Respuesta BLE: CFG,SLEEP,<retardo_bloqueo_s>,<respaldo_min>,<s_restantes_bloqueo|-1>,<s_restantes_respaldo>
 void publicarDeepSleepBLE() {
+  char msg[80];
+  snprintf(msg, sizeof(msg), "CFG,SLEEP,%lu,%lu,%ld,%lu",
+           (unsigned long)retardoSleepBloqueoS, (unsigned long)tiempoDeepSleepMin,
+           sleepPorBloqueoActivo ? (long)(tiempoRestanteSleepBloqueoMs() / 1000UL) : -1L,
+           (unsigned long)(tiempoRestanteDeepSleepMs() / 1000UL));
+  Serial.println(msg);
   if (pCharState == nullptr) return;
+  pCharState->setValue(msg);
+  if (deviceConnected) pCharState->notify();
+}
+
+const char *nombreCausaWake(esp_sleep_wakeup_cause_t causa) {
+  switch (causa) {
+    case ESP_SLEEP_WAKEUP_EXT0:      return "DESBLOQUEO";
+    case ESP_SLEEP_WAKEUP_UNDEFINED: return "ALIMENTACION_O_RESET";
+    default:                         return "OTRA";
+  }
+}
+
+// Respuesta BLE: SLEEP,STATS,<veces dormido desde que se alimentó>,<causa del último arranque>
+void publicarEstadisticasSleepBLE() {
   char msg[64];
-  snprintf(msg, sizeof(msg), "CFG,SLEEP_TIMEOUT_MIN,%lu,%lu",
-           (unsigned long)tiempoDeepSleepMin, (unsigned long)(tiempoRestanteDeepSleepMs() / 1000UL));
+  snprintf(msg, sizeof(msg), "SLEEP,STATS,%lu,%s", (unsigned long)contadorDeepSleep, nombreCausaWake(causaArranque));
+  Serial.println(msg);
+  if (pCharState == nullptr) return;
   pCharState->setValue(msg);
   if (deviceConnected) pCharState->notify();
 }
@@ -4848,54 +4964,18 @@ if (DIAG_ENTRADAS_VEHICULO) {
   }
   fijarPinBajoParaDormir(TFT_BL);
 if (DIAG_ENTRADAS_VEHICULO) {
-  Serial.printf("%lu min sin puerta/contacto: luces OFF, pantalla OFF; Deep Sleep (wake GPIO32 LOW)\n",
-                (unsigned long)tiempoDeepSleepMin);
+  Serial.println("Luces OFF, pantalla OFF; Deep Sleep (wake GPIO32 LOW)");
     Serial.flush();
 }
   // Pantalla en reposo y LED ambiente (GPIO1/TX) apagado durante el Deep Sleep.
-  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) gfx->displayOff(); // NV3007: DISPOFF + SLPIN
+  gfx->displayOff(); // NV3007: DISPOFF + SLPIN
+  contadorDeepSleep++;
     Serial.end();
   fijarPinBajoParaDormir(PIN_LED_AMBIENTE);
   gpio_deep_sleep_hold_en(); // después de fijar todos los pines
   esp_deep_sleep_start();
 }
 
-
-// ---------- Light Sleep (v0.9.4, PRUEBA) ----------
-uint32_t contadorLightSleep = 0;
-esp_sleep_wakeup_cause_t ultimaCausaLightSleep = ESP_SLEEP_WAKEUP_UNDEFINED;
-uint32_t ultimaDuracionLightSleepMs = 0;
-esp_err_t ultimoErrorLightSleep = ESP_OK;
-
-const char *nombreCausaWake(esp_sleep_wakeup_cause_t causa) {
-  switch (causa) {
-    case ESP_SLEEP_WAKEUP_GPIO:      return "GPIO32";
-    case ESP_SLEEP_WAKEUP_TIMER:     return "TIMER";
-    case ESP_SLEEP_WAKEUP_EXT0:      return "EXT0";
-    case ESP_SLEEP_WAKEUP_UNDEFINED: return "NINGUNA";
-    default:                         return "OTRA";
-  }
-}
-
-// Respuesta BLE: CFG,SLEEP_MODE,<LIGHT|DEEP>
-void publicarModoSleepBLE() {
-  const char *msg = modoSleep == MODO_SLEEP_LIGHT ? "CFG,SLEEP_MODE,LIGHT" : "CFG,SLEEP_MODE,DEEP";
-  Serial.println(msg);
-  if (pCharState == nullptr) return;
-  pCharState->setValue(msg);
-  if (deviceConnected) pCharState->notify();
-}
-
-// Respuesta BLE: SLEEP,STATS,<veces>,<última causa>,<ms dormido la última vez>,<error>
-void publicarEstadisticasSleepBLE() {
-  char msg[64];
-  snprintf(msg, sizeof(msg), "SLEEP,STATS,%lu,%s,%lu,%d", (unsigned long)contadorLightSleep,
-           nombreCausaWake(ultimaCausaLightSleep), (unsigned long)ultimaDuracionLightSleepMs, (int)ultimoErrorLightSleep);
-  Serial.println(msg);
-  if (pCharState == nullptr) return;
-  pCharState->setValue(msg);
-  if (deviceConnected) pCharState->notify();
-}
 
 void fijarPinBajoParaDormir(uint8_t pin) {
   ledcDetach(pin);
@@ -4904,122 +4984,18 @@ void fijarPinBajoParaDormir(uint8_t pin) {
   gpio_sleep_sel_dis((gpio_num_t)pin); // en el sueño conserva esta configuración
   gpio_hold_en((gpio_num_t)pin);
 }
-void liberarPinTrasDormir(uint8_t pin) {
-  gpio_hold_dis((gpio_num_t)pin);
-  gpio_sleep_sel_en((gpio_num_t)pin);
-}
-
-// Duerme en Light Sleep hasta que GPIO32 pase a LOW y después devuelve la consola a su estado normal.
-// A diferencia del Deep Sleep, la RAM se conserva y el programa sigue justo después de esp_light_sleep_start().
-void entrarEnLightSleep() {
-  // 1) BLE: avisar al móvil, desconectarlo y dejar de anunciar.
-  entrandoEnLightSleep = true;
-  if (pCharState) { pCharState->setValue("SLEEP,LIGHT"); if (deviceConnected) pCharState->notify(); }
-  if (pServer != nullptr && deviceConnected) {
-    delay(50); // deja salir la notificación
-    pServer->disconnect(pServer->getConnId());
-    const uint32_t t0 = millis();
-    while (deviceConnected && millis() - t0 < 1000) delay(10);
-  }
-  BLEDevice::stopAdvertising();
-
-  // 2) Luces de cortesía y retroiluminación a 0, retenidas en LOW mientras duerme.
-  for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i) {
-    fadesLuz[i].activo = false;
-    escribirPWMVisualLuz(i, 0);
-    solicitudManualLuz[i] = false;
-    botonesLuz[i].luzEncendida = false;
-        fijarPinBajoParaDormir(PIN_PWM_LUCES[i]);
-  }
-  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) gfx->displayOff(); // NV3007: DISPOFF + SLPIN
-  fijarPinBajoParaDormir(TFT_BL);
-
-  // 3) Fuentes de despertar: GPIO32 a nivel bajo y, solo en pruebas, el temporizador.
-  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-  gpio_wakeup_enable((gpio_num_t)PIN_UNLOCK_WAKE, GPIO_INTR_LOW_LEVEL);
-  esp_sleep_enable_gpio_wakeup();
-  if (LIGHT_SLEEP_TIMER_PRUEBA_S > 0)
-    esp_sleep_enable_timer_wakeup((uint64_t)LIGHT_SLEEP_TIMER_PRUEBA_S * 1000000ULL);
-
-  if (LIGHT_SLEEP_APAGAR_BT) {
-    esp_bluedroid_disable();
-    esp_bt_controller_disable();
-  }
-
-  Serial.printf("%lu min sin puerta/contacto (o SLEEP_NOW): luces OFF, pantalla OFF; Light Sleep (wake GPIO32 LOW%s, BT %s)\n",
-                (unsigned long)tiempoDeepSleepMin, LIGHT_SLEEP_TIMER_PRUEBA_S > 0 ? " + TIMER" : "",
-                LIGHT_SLEEP_APAGAR_BT ? "apagado" : "habilitado");
-
-  // 4) Dormir. Un wake por temporizador de prueba vuelve a dormir sin encender nada.
-  esp_sleep_wakeup_cause_t causa = ESP_SLEEP_WAKEUP_UNDEFINED;
-  esp_err_t err = ESP_OK;
-  int64_t dormidoUs = 0;
-  do {
-        Serial.flush();
-    Serial.end();                              // libera GPIO1 (TX = LED ambiente)
-    fijarPinBajoParaDormir(PIN_LED_AMBIENTE);
-    const int64_t t0 = esp_timer_get_time();
-    err = esp_light_sleep_start();
-    dormidoUs = esp_timer_get_time() - t0;
-        liberarPinTrasDormir(PIN_LED_AMBIENTE);
-    if (ledAmbientePWM) {
-      ledcAttach(PIN_LED_AMBIENTE, PWM_FRECUENCIA_LUCES, PWM_RESOLUCION_LUCES);
-      ledcWrite(PIN_LED_AMBIENTE, pwmAmbienteActual);
-    } else {
-      Serial.begin(115200);
-    }
-    causa = (err == ESP_OK) ? esp_sleep_get_wakeup_cause() : ESP_SLEEP_WAKEUP_UNDEFINED;
-    contadorLightSleep++;
-    if (causa == ESP_SLEEP_WAKEUP_TIMER)
-      Serial.printf("Light Sleep #%lu: wake TIMER tras %lu ms, GPIO32=%d; vuelve a dormir\n",
-                    (unsigned long)contadorLightSleep, (unsigned long)(dormidoUs / 1000), digitalRead(PIN_UNLOCK_WAKE));
-  } while (err == ESP_OK && causa == ESP_SLEEP_WAKEUP_TIMER);
-
-  gpio_wakeup_disable((gpio_num_t)PIN_UNLOCK_WAKE);
-  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-  ultimaCausaLightSleep = causa;
-  ultimaDuracionLightSleepMs = (uint32_t)(dormidoUs / 1000);
-  ultimoErrorLightSleep = err;
-  Serial.printf("Light Sleep #%lu: despierta por %s tras %lu ms (err=%d)\n", (unsigned long)contadorLightSleep,
-                nombreCausaWake(causa), (unsigned long)ultimaDuracionLightSleepMs, (int)err);
-
-  // Variante con BT apagado: reiniciar para recuperar BLE, recordando que fue un desbloqueo.
-  if (LIGHT_SLEEP_APAGAR_BT) {
-    if (causa == ESP_SLEEP_WAKEUP_GPIO) marcaWakeLightSleep = MARCA_WAKE_LIGHT_SLEEP;
-    Serial.println("BT estaba apagado: reinicio para recuperar BLE");
-    Serial.flush();
-    esp_restart();
-  }
-
-  // 5) Volver al estado normal.
-    for (uint8_t i = 0; i < NUM_BOTONES_LUCES; ++i) {
-    liberarPinTrasDormir(PIN_PWM_LUCES[i]);
-    ledcAttach(PIN_PWM_LUCES[i], PWM_FRECUENCIA_LUCES, PWM_RESOLUCION_LUCES);
-    ledcWrite(PIN_PWM_LUCES[i], 0);
-  }
-  liberarPinTrasDormir(TFT_BL);
-  ledcAttach(TFT_BL, 5000, 8);
-  ledcWrite(TFT_BL, 0);
-  if (LIGHT_SLEEP_PANTALLA_EN_SLEEP) {
-    gfx->displayOn(); // SLPOUT + DISPON
-    if (!bienvenidaActiva) dibujarInterfaz();
-  }
-  escribirBacklight(brilloActualPWM);
-
-  // El pulso que despertó se registra aquí una sola vez; el antirrebote parte del nivel actual.
-  const uint32_t ahora = millis(); // millis() incluye el tiempo dormido
-  const bool desbloqueoLeido = (digitalRead(PIN_UNLOCK) == NIVEL_DESBLOQUEO_ACTIVO);
-  entradaDesbloqueo = {desbloqueoLeido, desbloqueoLeido, ahora};
-  ultimaActividadVehiculoMs = ahora; // tanto si despertó como si esp_light_sleep_start() falló
-  if (causa == ESP_SLEEP_WAKEUP_GPIO) registrarDesbloqueo(ahora, "wake Light Sleep GPIO32");
-
-  entrandoEnLightSleep = false;
-  BLEDevice::startAdvertising();
-}
-
-// Comprueba inactividad (o SLEEP_NOW) y decide si la consola debe dormir, en Light o Deep Sleep.
+// Decide si la consola debe dormir: bloqueo + retardo + luces apagadas, respaldo de inactividad o SLEEP_NOW.
 void gestionarTemporizadorDeepSleep() {
-  if (tiempoRestanteDeepSleepMs() > 0 && !solicitudSleepInmediato) { avisoSleepAplazado = false; return; }
+  const bool porBloqueo = sleepPorBloqueoActivo && tiempoRestanteSleepBloqueoMs() == 0;
+  const bool porRespaldo = tiempoRestanteDeepSleepMs() == 0;
+  if (!porBloqueo && !porRespaldo && !solicitudSleepInmediato) { avisoSleepAplazado = false; return; }
+  // Tras el bloqueo se espera a que las cuatro luces estén apagadas (manual, fade-out...).
+  if (porBloqueo && !porRespaldo && !solicitudSleepInmediato && !todasLasLucesApagadas()) {
+    if (!avisoSleepAplazado && DIAG_ENTRADAS_VEHICULO)
+      Serial.println("Deep Sleep aplazado: hay luces encendidas");
+    avisoSleepAplazado = true;
+    return;
+  }
   // Si la línea de desbloqueo ya está en LOW, EXT0 despertaría al instante:
   // se aplaza hasta que vuelva a reposo.
   if (digitalRead(PIN_UNLOCK_WAKE) == NIVEL_DESBLOQUEO_ACTIVO) {
@@ -5028,10 +5004,10 @@ void gestionarTemporizadorDeepSleep() {
     avisoSleepAplazado = true;
     return;
   }
+  Serial.printf("Deep Sleep por %s\n", solicitudSleepInmediato ? "SLEEP_NOW" : (porBloqueo ? "bloqueo" : "respaldo de inactividad"));
   solicitudSleepInmediato = false;
   guardarAmbientePendiente(true); // no perder un cambio reciente del LED ambiente
-  if (modoSleep == MODO_SLEEP_LIGHT) entrarEnLightSleep();
-  else prepararEntradasParaDeepSleep();
+  prepararEntradasParaDeepSleep();
 }
 
 // ---------- Alarmas de inclinación ----------
@@ -5143,10 +5119,8 @@ void setup() {
   gpio_hold_dis((gpio_num_t)PIN_LED_AMBIENTE); // retenido en LOW durante el Deep Sleep
 
   // Capturar primero la causa del reset: EXT0 identifica el desbloqueo que despierta.
-  despertarPorDesbloqueo = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0);
-  // v0.9.4: reinicio tras un Light Sleep con BT apagado que despertó por GPIO32.
-  if (marcaWakeLightSleep == MARCA_WAKE_LIGHT_SLEEP) despertarPorDesbloqueo = true;
-  marcaWakeLightSleep = 0;
+  causaArranque = esp_sleep_get_wakeup_cause();
+  despertarPorDesbloqueo = (causaArranque == ESP_SLEEP_WAKEUP_EXT0);
 
   // Apagar el backlight desde el inicio del setup, antes de sensores y periféricos.
   digitalWrite(TFT_BL, LOW);
@@ -5164,9 +5138,8 @@ void setup() {
   factorAtenuacionDesde = factorAtenuacionActual;
   factorAtenuacionHasta = factorAtenuacionActual;
   cambioLecturaLuces = millis();
-  Serial.println("Consola WROOM-32E v0.9.4 - CORTESIA + ADS1115 + DS2413 + LIGHT/DEEP SLEEP (PRUEBA)");
-  Serial.printf("Modo de reposo: %s Sleep tras %lu min (SLEEP_MODE,LIGHT|DEEP para cambiarlo)\n",
-                modoSleep == MODO_SLEEP_LIGHT ? "Light" : "Deep", (unsigned long)tiempoDeepSleepMin);
+  Serial.println("Consola WROOM-32E v0.9.5 - CICLO DE USO + PANTALLA + DEEP SLEEP + DS2413");
+  Serial.printf("Arranque por %s (veces dormido: %lu)\n", nombreCausaWake(causaArranque), (unsigned long)contadorDeepSleep);
 
 // Inicialización del sensor ambiental exterior SHT40.
   Wire.begin(SHT40_SDA_PIN, SHT40_SCL_PIN);
@@ -5277,11 +5250,15 @@ void setup() {
   Serial.println("BLE listo -> Nombre: Módulo Navegación");
 
   // Toda la inicializacion del setup ya ha terminado.
-  // Ahora se hace visible el panel y se inicia la bienvenida desde t=0.
+  // v0.9.5: el arranque (por desbloqueo o por alimentación) abre el ciclo con la pantalla APAGADA.
+  // Se enciende con contacto ON o un botón de pantalla; la bienvenida sale en ese primer encendido.
   brilloActualPWM = brilloBancoActual();
-  escribirBacklight(brilloActualPWM);
-  delay(500);
-  iniciarBienvenida();
+  cicloAbierto = true;
+  bienvenidaMostradaCiclo = false;
+  pantallaApagada = true;
+  esperaLiberacionApagado = false;
+  ledcWrite(TFT_BL, 0);
+  if (contactoActivo) encenderPantallaCiclo("contacto ON al arrancar");
   Serial.printf("Interfaz lista: estilo %u, tema %s, perfil %u, brillo PWM %u\n",
     estiloActual == ESTILO_1 ? 1 : 2, temaActual == TEMA_DIA ? "DIA" : "NOCHE",
     indicePerfilActual(), brilloActualPWM);
@@ -5323,6 +5300,7 @@ void loop() {
     publicarTiempoRestanteLucesBLE(ultimaPublicacionTiempoRestanteLuces);
   }
   
+  gestionarTemporizadorPantalla();
   gestionarTemporizadorDeepSleep();
   if (!bienvenidaActiva) gestionarBotones();
   gestionarLdr();

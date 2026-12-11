@@ -25,7 +25,9 @@
 extern Preferences preferencias;
 extern bool preferenciasDisponibles;
 // ==================================================
-// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.7 CICLO DE USO + PANTALLA + DEEP SLEEP + ENTRADAS DIRECTAS/ADS1115
+// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.8 CICLO DE USO + PANTALLA + DEEP SLEEP + ENTRADAS DIRECTAS/ADS1115
+// Cambios v0.9.8 (base v0.9.7, sin modificar; esto es una copia nueva):
+//  - GET_CONFIG publica también CFG,AMBIENT_PWM,<0-100 %> para que la app muestre el valor real del LED ambiente.
 // Cambios v0.9.7 (base v0.9.6, sin modificar; esto es una copia nueva):
 //  - Se eliminan los DS2413 y la librería OneWire (nunca se montaron).
 //  - MONTAJE_ENTRADAS elige de dónde se leen las señales del vehículo:
@@ -112,7 +114,7 @@ static constexpr uint8_t PIN_BUTTONS_DISPLAY_ADC = 36; // SVP; solo entrada
 // ==================================================
 #define ENTRADAS_DIRECTAS 1 // Banco actual (cableado de la v0.9.2)
 #define ENTRADAS_ADS1115  2 // Montaje definitivo: placa de 4 optos + segundo ADS1115 en 0x49
-#define MONTAJE_ENTRADAS ENTRADAS_DIRECTAS   // <-- CAMBIAR AQUÍ
+#define MONTAJE_ENTRADAS ENTRADAS_DIRECTAS   // <-- CAMBIAR AQUÍ. Valores posibles: ENTRADAS_DIRECTAS o ENTRADAS_ADS1115
 
 // GPIO32 (RTC_GPIO9) = desbloqueo y única fuente de wake EXT0 (LOW) en los dos montajes.
 static constexpr uint8_t PIN_UNLOCK = 32;
@@ -3737,6 +3739,7 @@ void enviarConfiguracionBLE(uint8_t indice) {
     case 7: snprintf(msg, sizeof(msg), "CFG,MAG_OFFSET,%.2f", offsetRumboManual); break;
     case 8: snprintf(msg, sizeof(msg), "CFG,SLEEP_DELAY_S,%lu", (unsigned long)retardoSleepBloqueoS); break;
     case 9: snprintf(msg, sizeof(msg), "CFG,SLEEP_TIMEOUT_MIN,%lu", (unsigned long)tiempoDeepSleepMin); break;
+    case 10: snprintf(msg, sizeof(msg), "CFG,AMBIENT_PWM,%u", (unsigned)((pwmAmbienteActual * 100U + 127U) / 255U)); break; // PWM 0-255 -> % 0-100
     default: return;
   }
   pCharState->setValue(msg);
@@ -3755,7 +3758,7 @@ void actualizarPublicacionConfiguracionBLE() {
   if (ultimaPublicacionConfig != 0 && ahora - ultimaPublicacionConfig < 60) return;
   enviarConfiguracionBLE(indicePublicacionConfig++);
   ultimaPublicacionConfig = ahora;
-  if (indicePublicacionConfig >= 10) publicacionConfigPendiente = false;
+  if (indicePublicacionConfig >= 11) publicacionConfigPendiente = false;
 }
 
 bool parsearFloatEstricto(const char *texto, float &valor) {
@@ -5141,9 +5144,9 @@ void setup() {
   factorAtenuacionHasta = factorAtenuacionActual;
   cambioLecturaLuces = millis();
 #if MONTAJE_ENTRADAS == ENTRADAS_DIRECTAS
-  Serial.println("Consola WROOM-32E v0.9.7 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas DIRECTAS");
+  Serial.println("Consola WROOM-32E v0.9.8 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas DIRECTAS");
 #else
-  Serial.println("Consola WROOM-32E v0.9.7 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas ADS1115 0x49");
+  Serial.println("Consola WROOM-32E v0.9.8 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas ADS1115 0x49");
 #endif
   Serial.printf("Arranque por %s (veces dormido: %lu)\n", nombreCausaWake(causaArranque), (unsigned long)contadorDeepSleep);
 

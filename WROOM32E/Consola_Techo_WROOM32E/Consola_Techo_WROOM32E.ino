@@ -25,7 +25,12 @@
 extern Preferences preferencias;
 extern bool preferenciasDisponibles;
 // ==================================================
-// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.8 CICLO DE USO + PANTALLA + DEEP SLEEP + ENTRADAS DIRECTAS/ADS1115
+// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.9 CICLO DE USO + PANTALLA + DEEP SLEEP + ENTRADAS DIRECTAS/ADS1115 + LDR CONFIGURABLE
+// Cambios v0.9.9 (base v0.9.8, sin modificar; esto es una copia nueva):
+//  - LDR configurable por BLE/serie y guardado en NVS: modo automático día/noche (on/off), umbral,
+//    histéresis, tiempo de estabilidad y sentido del divisor. Por defecto el automático sigue DESACTIVADO.
+//  - Órdenes: LDR_GET | LDR_CFG,<auto 0|1>,<umbral>,<histeresis>,<estabilidad_s>,<invertido 0|1>
+//  - Respuesta: CFG,LDR,<auto>,<umbral>,<hist>,<estab_s>,<inv>,<adc_filtrado|-1>,<DIA|NOCHE> (también en GET_CONFIG).
 // Cambios v0.9.8 (base v0.9.7, sin modificar; esto es una copia nueva):
 //  - GET_CONFIG publica también CFG,AMBIENT_PWM,<0-100 %> para que la app muestre el valor real del LED ambiente.
 // Cambios v0.9.7 (base v0.9.6, sin modificar; esto es una copia nueva):
@@ -2505,6 +2510,7 @@ void cargarEstadoPersistente() {
   indiceBrillo = indicePerfilBrillo[indicePerfilActual()];
   brilloActualPWM = brilloBancoActual();
   cargarConfiguracionLucesCortesia();
+  cargarConfiguracionLdr();   // v0.9.9
 }
 
 void dibujarSolIndicador(uint8_t n, bool activo, uint16_t color) {
@@ -3263,11 +3269,26 @@ static const uint32_t PASO_BRILLO_MS = 250;
 static const uint8_t PASO_PWM_BRILLO = 8;
 #define DEBUG_ADC_BOTONES 1   // poner a 1 para ver las lecturas por serie
 
-// LDR: umbrales deliberadamente sin calibrar. Mientras permanezcan a cero,
-// el modo automático queda inhibido y no se inventa una lectura ambiental.
-static const uint16_t LDR_ADC_DIA_A_NOCHE = 0; // 0 = modo automatico inhibido (LDR no conectado); calibrar en el vehículo
-static const uint16_t LDR_ADC_NOCHE_A_DIA = 0; // 0 = modo automatico inhibido (LDR no conectado); calibrar en el vehículo
-static const uint32_t LDR_ESTABILIDAD_MS = 3000;
+// LDR (v0.9.9): parámetros configurables por BLE/serie (LDR_CFG) y guardados en NVS
+// (claves ldrAuto, ldrUmb, ldrHist, ldrEst, ldrInv). El modo automático arranca DESACTIVADO
+// hasta que se calibre en el vehículo y se active desde la app.
+// Sentido normal (ldrInvertido = false): lectura ADC menor = más oscuridad.
+//   DÍA -> NOCHE cuando el filtrado baja de ldrUmbral.
+//   NOCHE -> DÍA cuando el filtrado sube de ldrUmbral + ldrHisteresis.
+// Sentido invertido (ldrInvertido = true): lectura mayor = más oscuridad.
+//   DÍA -> NOCHE cuando el filtrado sube de ldrUmbral.
+//   NOCHE -> DÍA cuando el filtrado baja de ldrUmbral - ldrHisteresis.
+static const uint16_t DEFAULT_LDR_UMBRAL = 1200;      // ADC 0-4095 (~1,0 V con ADC_11db)
+static const uint16_t DEFAULT_LDR_HISTERESIS = 200;   // ADC
+static const uint8_t  DEFAULT_LDR_ESTABILIDAD_S = 3;  // la condición debe mantenerse este tiempo
+static const uint16_t LDR_UMBRAL_MIN = 50, LDR_UMBRAL_MAX = 4045;
+static const uint16_t LDR_HISTERESIS_MIN = 20, LDR_HISTERESIS_MAX = 1000;
+static const uint8_t  LDR_ESTABILIDAD_MIN_S = 1, LDR_ESTABILIDAD_MAX_S = 60;
+bool ldrAutoActivo = false;
+uint16_t ldrUmbral = DEFAULT_LDR_UMBRAL;
+uint16_t ldrHisteresis = DEFAULT_LDR_HISTERESIS;
+uint8_t ldrEstabilidadS = DEFAULT_LDR_ESTABILIDAD_S;
+bool ldrInvertido = false;
 static const float LDR_FILTRO_ALPHA = 0.08f;
 static const uint32_t LDR_MUESTREO_MS = 50;
 // Diagnostico temporal del LDR: salida serie limitada a 2 muestras por segundo.
@@ -3293,6 +3314,51 @@ float ldrFiltrado = NAN;
 uint32_t ultimoMuestreoLdr = 0;
 uint32_t inicioCondicionLdr = 0;
 int8_t condicionLdrPendiente = 0;
+
+// v0.9.9: comprueba que umbral e histéresis caben en 0-4095 en el sentido elegido.
+bool parametrosLdrValidos(uint16_t umbral, uint16_t hist, uint8_t estabS, bool invertido) {
+  if (umbral < LDR_UMBRAL_MIN || umbral > LDR_UMBRAL_MAX) return false;
+  if (hist < LDR_HISTERESIS_MIN || hist > LDR_HISTERESIS_MAX) return false;
+  if (estabS < LDR_ESTABILIDAD_MIN_S || estabS > LDR_ESTABILIDAD_MAX_S) return false;
+  if (!invertido && (uint32_t)umbral + hist > 4095U) return false;
+  if (invertido && hist > umbral) return false;
+  return true;
+}
+
+// v0.9.9: carga la configuración del LDR desde NVS; si es incoherente vuelve a los valores por defecto.
+void cargarConfiguracionLdr() {
+  if (!preferenciasDisponibles) return;
+  ldrAutoActivo = preferencias.getBool("ldrAuto", false);
+  ldrUmbral = preferencias.getUShort("ldrUmb", DEFAULT_LDR_UMBRAL);
+  ldrHisteresis = preferencias.getUShort("ldrHist", DEFAULT_LDR_HISTERESIS);
+  ldrEstabilidadS = preferencias.getUChar("ldrEst", DEFAULT_LDR_ESTABILIDAD_S);
+  ldrInvertido = preferencias.getBool("ldrInv", false);
+  if (!parametrosLdrValidos(ldrUmbral, ldrHisteresis, ldrEstabilidadS, ldrInvertido)) {
+    ldrUmbral = DEFAULT_LDR_UMBRAL;
+    ldrHisteresis = DEFAULT_LDR_HISTERESIS;
+    ldrEstabilidadS = DEFAULT_LDR_ESTABILIDAD_S;
+    ldrInvertido = false;
+  }
+}
+
+// v0.9.9: guarda la configuración del LDR en NVS.
+void guardarConfiguracionLdr() {
+  if (!preferenciasDisponibles) return;
+  preferencias.putBool("ldrAuto", ldrAutoActivo);
+  preferencias.putUShort("ldrUmb", ldrUmbral);
+  preferencias.putUShort("ldrHist", ldrHisteresis);
+  preferencias.putUChar("ldrEst", ldrEstabilidadS);
+  preferencias.putBool("ldrInv", ldrInvertido);
+}
+
+// v0.9.9: texto CFG,LDR,<auto>,<umbral>,<hist>,<estab_s>,<inv>,<adc_filtrado|-1>,<DIA|NOCHE>
+void formatearEstadoLdr(char *msg, size_t tam) {
+  snprintf(msg, tam, "CFG,LDR,%u,%u,%u,%u,%u,%ld,%s",
+           ldrAutoActivo ? 1 : 0, (unsigned)ldrUmbral, (unsigned)ldrHisteresis,
+           (unsigned)ldrEstabilidadS, ldrInvertido ? 1 : 0,
+           isnan(ldrFiltrado) ? -1L : (long)lroundf(ldrFiltrado),
+           modoLdr == TEMA_NOCHE ? "NOCHE" : "DIA");
+}
 
 uint8_t indiceBancoActual() {
   return indicePerfilBrillo[indicePerfilActual()];
@@ -3740,6 +3806,7 @@ void enviarConfiguracionBLE(uint8_t indice) {
     case 8: snprintf(msg, sizeof(msg), "CFG,SLEEP_DELAY_S,%lu", (unsigned long)retardoSleepBloqueoS); break;
     case 9: snprintf(msg, sizeof(msg), "CFG,SLEEP_TIMEOUT_MIN,%lu", (unsigned long)tiempoDeepSleepMin); break;
     case 10: snprintf(msg, sizeof(msg), "CFG,AMBIENT_PWM,%u", (unsigned)((pwmAmbienteActual * 100U + 127U) / 255U)); break; // PWM 0-255 -> % 0-100
+    case 11: formatearEstadoLdr(msg, sizeof(msg)); break; // v0.9.9
     default: return;
   }
   pCharState->setValue(msg);
@@ -3758,7 +3825,7 @@ void actualizarPublicacionConfiguracionBLE() {
   if (ultimaPublicacionConfig != 0 && ahora - ultimaPublicacionConfig < 60) return;
   enviarConfiguracionBLE(indicePublicacionConfig++);
   ultimaPublicacionConfig = ahora;
-  if (indicePublicacionConfig >= 11) publicacionConfigPendiente = false;
+  if (indicePublicacionConfig >= 12) publicacionConfigPendiente = false;
 }
 
 bool parsearFloatEstricto(const char *texto, float &valor) {
@@ -3770,6 +3837,7 @@ bool parsearFloatEstricto(const char *texto, float &valor) {
 
 void descartarAlarmasInclinacion();
 void publicarDeepSleepBLE();
+void publicarLdrBLE();
 void publicarEstadisticasSleepBLE();
 void actualizarAlarmasInclinacion();
 void cambiarModoEfectivo(TemaPantalla nuevoModo);
@@ -3854,6 +3922,31 @@ if (DIAG_MAGNETOMETRO_INCLINACION) {
 
   if (strcmp(comando, "GET_CONFIG") == 0) {
     iniciarPublicacionConfiguracionBLE();
+    return;
+  }
+
+  // ---- LDR (v0.9.9) ----
+  if (strcmp(comando, "LDR_GET") == 0) {
+    publicarLdrBLE();
+    return;
+  }
+  if (strncmp(comando, "LDR_CFG,", 8) == 0) {
+    if (!preferenciasDisponibles) { responderErrorBLE("NVS"); return; }
+    int autoLdr = -1, umbral = -1, hist = -1, estab = -1, inv = -1; char sobrante;
+    const int campos = sscanf(comando, "LDR_CFG,%d,%d,%d,%d,%d%c", &autoLdr, &umbral, &hist, &estab, &inv, &sobrante);
+    if (campos != 5 || (autoLdr != 0 && autoLdr != 1) || (inv != 0 && inv != 1) ||
+        umbral < 0 || umbral > 4095 || hist < 0 || hist > 4095 || estab < 0 || estab > 255 ||
+        !parametrosLdrValidos((uint16_t)umbral, (uint16_t)hist, (uint8_t)estab, inv == 1)) {
+      responderErrorBLE("LDR_RANGE"); return;
+    }
+    ldrAutoActivo = (autoLdr == 1);
+    ldrUmbral = (uint16_t)umbral;
+    ldrHisteresis = (uint16_t)hist;
+    ldrEstabilidadS = (uint8_t)estab;
+    ldrInvertido = (inv == 1);
+    condicionLdrPendiente = 0;   // la cuenta de estabilidad vuelve a empezar con los valores nuevos
+    guardarConfiguracionLdr();
+    publicarLdrBLE();
     return;
   }
 
@@ -4282,13 +4375,17 @@ void gestionarLdr() {
   }
 #endif
 
-  if (LDR_ADC_DIA_A_NOCHE == 0 || LDR_ADC_NOCHE_A_DIA == 0) return;
+  // v0.9.9: el filtrado sigue corriendo aunque el automático esté apagado (la app ve la lectura en vivo).
+  if (!ldrAutoActivo) { condicionLdrPendiente = 0; return; }
 
   int8_t condicion = 0;
-  // Convención inicial: lectura menor = oscuridad. Si el divisor real da
-  // sentido inverso, invertir estas dos comparaciones tras medirlo.
-  if (modoLdr == TEMA_DIA && ldrFiltrado < LDR_ADC_DIA_A_NOCHE) condicion = -1;
-  else if (modoLdr == TEMA_NOCHE && ldrFiltrado > LDR_ADC_NOCHE_A_DIA) condicion = 1;
+  if (!ldrInvertido) {   // lectura menor = oscuridad
+    if (modoLdr == TEMA_DIA && ldrFiltrado < ldrUmbral) condicion = -1;
+    else if (modoLdr == TEMA_NOCHE && ldrFiltrado > (float)(ldrUmbral + ldrHisteresis)) condicion = 1;
+  } else {               // lectura mayor = oscuridad
+    if (modoLdr == TEMA_DIA && ldrFiltrado > ldrUmbral) condicion = -1;
+    else if (modoLdr == TEMA_NOCHE && ldrFiltrado < (float)(ldrUmbral - ldrHisteresis)) condicion = 1;
+  }
 
   if (condicion == 0) { condicionLdrPendiente = 0; return; }
   if (condicion != condicionLdrPendiente) {
@@ -4296,7 +4393,7 @@ void gestionarLdr() {
     inicioCondicionLdr = ahora;
     return;
   }
-  if (ahora - inicioCondicionLdr >= LDR_ESTABILIDAD_MS) {
+  if (ahora - inicioCondicionLdr >= (uint32_t)ldrEstabilidadS * 1000UL) {
     cambiarModoPorLdr(condicion < 0 ? TEMA_NOCHE : TEMA_DIA);
     condicionLdrPendiente = 0;
   }
@@ -4906,6 +5003,16 @@ bool todasLasLucesApagadas() {
   return true;
 }
 
+// v0.9.9: respuesta BLE/serie con la configuración y la lectura actual del LDR.
+void publicarLdrBLE() {
+  char msg[64];
+  formatearEstadoLdr(msg, sizeof(msg));
+  Serial.println(msg);
+  if (pCharState == nullptr) return;
+  pCharState->setValue(msg);
+  if (deviceConnected) pCharState->notify();
+}
+
 // Respuesta BLE: CFG,SLEEP,<retardo_bloqueo_s>,<respaldo_min>,<s_restantes_bloqueo|-1>,<s_restantes_respaldo>
 void publicarDeepSleepBLE() {
   char msg[80];
@@ -5144,9 +5251,9 @@ void setup() {
   factorAtenuacionHasta = factorAtenuacionActual;
   cambioLecturaLuces = millis();
 #if MONTAJE_ENTRADAS == ENTRADAS_DIRECTAS
-  Serial.println("Consola WROOM-32E v0.9.8 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas DIRECTAS");
+  Serial.println("Consola WROOM-32E v0.9.9 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas DIRECTAS");
 #else
-  Serial.println("Consola WROOM-32E v0.9.8 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas ADS1115 0x49");
+  Serial.println("Consola WROOM-32E v0.9.9 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas ADS1115 0x49");
 #endif
   Serial.printf("Arranque por %s (veces dormido: %lu)\n", nombreCausaWake(causaArranque), (unsigned long)contadorDeepSleep);
 

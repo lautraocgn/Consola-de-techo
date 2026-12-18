@@ -1,0 +1,9 @@
+LTR Connect 1.2.5-diag
+
+- Compatible con telemetría BLE de 5, 7 y 9 campos.
+- La pareja de firmware v0.6.1 transmite 9 campos, incluidos los dos ángulos del LSM303.
+- Inclinación longitudinal/lateral exclusivamente desde LSM303 del ESP32; eliminado el sensor de inclinación del teléfono.
+- Altitud y presión desde BMP280 del ESP32; eliminada presión simulada Android.
+- GPS móvil limitado a coordenadas y precisión.
+
+Estado: código redactado y revisado estáticamente. No compilado en Android Studio ni probado en hardware en esta entrega.

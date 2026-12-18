@@ -1,0 +1,11 @@
+LTR CONNECT v1.5.0 — Cambios respecto a v1.4.9
+
+- Estado sin conexión rediseñado: tarjeta estilizada con símbolo Bluetooth/desconexión, texto y botón AJUSTES.
+- Al no detectarse el módulo, se oculta toda la interfaz funcional de la consola y se muestra la tarjeta de desconexión.
+- Al detectarse el módulo, se recupera la interfaz normal.
+- Bombillas L1-L4: se usa el emoji 💡 en estilo texto; amarillo para encendida y gris para apagada/estado desconocido.
+- Eliminada la línea «TELEMETRÍA BLE · lecturas del módulo».
+- Corregido latestTelemetry.clear() por latestTelemetry = emptyList().
+- VersionCode 17 / versionName 1.5.0.
+
+Estado: revisión estática; no compilada ni probada en dispositivo.

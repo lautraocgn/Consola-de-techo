@@ -1,0 +1,9 @@
+LTR Connect v1.4.8
+
+Corrección puntual respecto a v1.4.7:
+- Restaurado el procesamiento de tramas MODULE, en la característica de estado BLE.
+- La categoría Módulo Navegación vuelve a mostrarse cuando se recibe MODULE,LTR_CONSOLE_V1.
+- Se oculta y se cierra si corresponde al desconectarse.
+- Slider de Luz ambiente habilitado solo con módulo detectado y conexión GATT lista.
+
+Base: entrega v1.4.7. No se modificó firmware.

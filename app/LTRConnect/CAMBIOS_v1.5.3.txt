@@ -1,0 +1,9 @@
+LTR Connect v1.5.3 — correcciones de regresiones v1.5.2
+
+- Se recupera el bloque visual del slider LUZ AMBIENTE (como en v1.5.1); permanece deshabilitado porque el contrato de control BLE de esa salida sigue pendiente.
+- Se sustituye la ocultación de contenido basada en índices por un contenedor funcional explícito, que se oculta por completo cuando no se identifica el módulo.
+- Se restablece el estado no identificado al iniciar una conexión GATT nueva.
+- La identificación MODULE se procesa independientemente de cuál de las características BLE la entregue.
+- La categoría Módulo Navegación se muestra en dos líneas para evitar truncamiento.
+
+Validación: revisión estática y comprobaciones de estructura realizadas. No se pudo compilar: Gradle 9.6.0 no está disponible localmente y el entorno no puede descargarlo. No probado en dispositivo.

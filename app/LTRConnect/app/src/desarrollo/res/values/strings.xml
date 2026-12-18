@@ -1,0 +1,4 @@
+<resources>
+    <!-- v1.6.2: nombre de la versión de desarrollo (sustituye al de src/main). -->
+    <string name="app_name">LTR Connect DEV</string>
+</resources>

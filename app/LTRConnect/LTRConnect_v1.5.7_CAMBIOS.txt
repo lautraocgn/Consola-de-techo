@@ -1,0 +1,11 @@
+LTR Connect v1.5.7 - Visualizacion de tiempo restante de luces
+
+Base: LTR Connect v1.5.6.
+
+Cambios:
+- Recibe la trama BLE LIGHTREMAIN con cuatro tiempos restantes en milisegundos.
+- El popup de cada luz muestra el tiempo restante enviado por el ESP32, o -- cuando esta apagada, no hay dato o el tiempo es cero.
+- Sustituye la etiqueta inferior redundante del porcentaje por el tiempo restante.
+- No implementa cuenta atras local en Android.
+
+Estado: revision estatica del codigo realizada. Compilacion Gradle no completada: no se pudo descargar Gradle 9.6.0 por falta de conectividad. No probado en dispositivo.

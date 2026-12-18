@@ -1,0 +1,16 @@
+LTR CONNECT v1.7.2 (base v1.7.1). Correcciones y mejoras.
+Estado: compilado en la nube (clienteDebug y desarrolloDebug OK), firmado con keystore/ltrconnect-dev.jks.
+
+1. Corregido: las cajas de temperatura/humedad, brújula e inclinómetro se quedaban fijas al cambiar
+   de página. Ahora solo queda fija la cabecera; todo el contenido del Módulo Navegación se desliza
+   con su página.
+2. El cartel con el nombre de la página lleva a la izquierda el icono del módulo (el mismo de su
+   pestaña en el menú), en el mismo color que el texto.
+3. Botón Atrás en la página de inicio: la primera pulsación muestra "Pulsa atrás otra vez para salir"
+   (mismo estilo que el cartel de página). Una segunda pulsación en menos de 2 s sale de la app
+   (en Android 12+ pasa a segundo plano, como hace Android por defecto). En otras páginas, Atrás
+   sigue llevando a la página de inicio, y con el menú abierto lo cierra.
+4. versionCode 31, versionName 1.7.2.
+5. Cartel de nombre de página a 16 sp (como "INCLINACIÓN") con icono de 20 dp; aviso de salida a 17 sp
+   (como "MODO DE PANTALLA") con más margen interior.
+6. El marco de la tarjeta del Módulo Control pasa a gris como el resto (rojo con la alarma activa).

@@ -1,0 +1,10 @@
+LTR Connect 1.2.4-diag
+
+- Añadido diagnóstico temporal del LSM303DLHC desde Ajustes > Sensores.
+- Inicio y parada de captura mediante MAGRAW_START / MAGRAW_STOP.
+- Recepción de muestras crudas de acelerómetro y magnetómetro por BLE DATA.
+- Negociación explícita de MTU BLE para permitir tramas de diagnóstico mayores de 20 bytes.
+- Contador de muestras y exportación CSV mediante selector de documentos Android.
+- La captura no calcula ni aplica calibración y no modifica datos persistentes.
+
+Estado: código redactado y revisado estáticamente. No compilado con Gradle ni probado en teléfono/hardware.

@@ -1,0 +1,14 @@
+LTR Connect 1.2.2 — cambios
+
+1. BLE: las escrituras GATT que Android rechaza con el código 201
+   (operación de escritura ocupada) ya no se descartan. La orden se
+   conserva y se reintenta tras 120 ms. La cola solo retira una orden
+   cuando Android acepta iniciar la escritura.
+2. Cabecera sin ilustración: tamaño del texto aumentado un 20 %,
+   de 23 sp a 27,6 sp. La cabecera con ilustración mantiene su tamaño.
+3. versionName actualizado a 1.2.2 y versionCode a 2.
+
+Validación: revisión estática del código y comprobación del contenido
+empaquetado. No se pudo compilar en este entorno porque Gradle 9.6.0
+no está disponible localmente y no hay acceso a services.gradle.org.
+No probado en dispositivo Android ni con la placa física.

@@ -1,0 +1,15 @@
+LTR CONNECT v1.6.1 (base v1.6.0). Para firmware WROOM32E v0.9.9.
+Estado: redactado. No compilado. No probado en el móvil.
+
+1. Nueva página Módulo Navegación > "Sensor de luz"
+   - Interruptor "Cambio automático día / noche" (LDR_CFG, campo auto).
+   - Lectura actual del LDR en vivo (ADC 0-4095 y %), y tema que dicta el LDR. Se pide con LDR_GET
+     cada segundo solo mientras la página está abierta.
+   - Modo sencillo: sensibilidad Baja / Media / Alta / Muy alta (umbral 600 / 1000 / 1500 / 2000).
+   - Modo avanzado: sliders de umbral (50-4045), histéresis (20-1000) y tiempo de confirmación (1-60 s),
+     e interruptor "Sentido invertido".
+   - Botón "Usar la luz actual como punto de cambio": pone el umbral en la lectura actual.
+   - Con un firmware anterior a v0.9.9 muestra "Sin datos del módulo".
+   Protocolo: ver ADICIÓN v1.6.1 en BLE_PROTOCOL_LTR_CONNECT_1_3.txt.
+
+2. versionCode 27, versionName 1.6.1.

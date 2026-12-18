@@ -1,0 +1,13 @@
+Integración LTRConnect
+
+1. Sustituir el contenido de app/src/main/java/com/ltrworks/connect/MainActivity.kt
+   por el MainActivity.kt incluido (ajustar la ruta si el paquete del proyecto usa otra).
+2. Copiar app/src/main/res/drawable-nodpi/brand_montero.png a la misma ruta del proyecto.
+3. Sincronizar y compilar.
+
+El selector de cabecera permite Sin ilustración y Montero. La selección se guarda
+en SharedPreferences. Se corrigen los textos de las categorías no seleccionadas
+para que usen el color de texto del tema activo; el elemento seleccionado sigue
+en blanco sobre azul.
+
+No se ha ejecutado una compilación Android en este entorno.

@@ -1,0 +1,17 @@
+LTR Connect 1.3.0-calibracion
+
+Novedades
+- Calibración magnética 2D X/Y guiada desde la app. El ESP32 debe capturar, ajustar la elipse, validar, aplicar y guardar en NVS.
+- Puesta a cero separada de inclinación longitudinal y lateral.
+- Referencia de altitud barométrica introducida por el usuario y botón de restablecimiento.
+- Ajuste independiente de temperatura exterior SHT40 e interior AHT20: ±5,0 °C, pasos de 0,1 °C y reset a 0,0 °C.
+- Configuración independiente de alarmas longitudinal y lateral, apagadas por defecto.
+- Se conserva el servicio BLE GATT y los UUID existentes.
+
+Contrato nuevo
+Las operaciones nuevas requieren el contrato de BLE_PROTOCOL_LTR_CONNECT_1_3.txt. El firmware v0.6.1 aún no lo implementa; app y firmware deben actualizarse como pareja para probar estas funciones.
+
+Validación
+- Revisión estática del código y coherencia de delimitadores realizada.
+- No compilado: Gradle Wrapper no pudo descargar Gradle 9.6.0 porque services.gradle.org no resolvió en el entorno.
+- No probado en teléfono ni hardware.

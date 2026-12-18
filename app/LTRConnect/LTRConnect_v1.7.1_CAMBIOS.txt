@@ -1,0 +1,58 @@
+LTR CONNECT v1.7.1 (base v1.7.0). Páginas por módulo y conexión simultánea a varios módulos.
+Firmware compatible: WROOM32E v0.9.9 (Módulo Navegación) y Módulo Control CTRL v0.1.0. Sin cambios de protocolo.
+Estado: compilado en la nube (clienteDebug y desarrolloDebug OK). No probado en el móvil.
+
+1. Conexión BLE simultánea
+   A. La app se conecta a la vez a todos los módulos guardados. Desaparece el "dispositivo principal".
+   B. Módulo nuevo: se añade una vez desde Conexión → Buscar módulos LTR → Guardar y conectar.
+      Después se conecta solo.
+   C. "Conectar al abrir" viene activado por defecto.
+   D. Si un módulo se pierde (por ejemplo, el Control al quitar el contacto), queda "en espera":
+      Android lo reconecta solo en cuanto vuelve a anunciarse, sin escanear y sin límite de tiempo.
+      Mientras no está conectado, su pestaña y su página desaparecen.
+   E. Página Conexión: cada módulo guardado muestra su tipo y su estado (Conectado / Conectando /
+      En espera / Desconectado) con botones Conectar o Desconectar y Eliminar. Botones "Conectar
+      todos los guardados" y "Desconectar todos".
+   F. El estado de la cabecera dice qué módulos están conectados: "● Navegación · Control".
+   G. Cada orden va al módulo que le corresponde (las del Control, al Control).
+
+2. Pantalla principal por páginas
+   A. Una página por módulo detectado, con su propio scroll. Se cambia deslizando a izquierda o derecha.
+   B. La cabecera (☰, logo, estado) queda fija arriba; solo se desliza el contenido.
+   C. La página de inicio es la del primer módulo de la lista y la app abre siempre en ella.
+   D. Sin ningún módulo: panel "Ningún módulo conectado", como antes.
+   E. Los deslizadores de brillo y LED ambiente no cambian de página al moverlos.
+   F. Botón Atrás: cierra el menú si está abierto; si no, vuelve a la página de inicio; en la de
+      inicio sale de la app.
+
+3. Indicador de páginas (abajo, fijo y superpuesto)
+   A. Casita para la página de inicio y un punto por cada una de las demás.
+   B. La página actual: más grande y en azul. Las demás: pequeñas y en gris.
+   C. Tocar la casita o un punto salta a esa página.
+   D. Si otro módulo tiene una alarma, su punto parpadea en rojo (hoy: alarma de T1 del Control).
+   E. Al cambiar de página aparece 1 s su nombre encima de los puntos.
+   F. Con una sola página el indicador no se muestra.
+
+4. Menú de ajustes
+   A. Pestañas fijas arriba: Conexión, Apariencia, Preferencias, Cabecera, Información.
+   B. Debajo, las de los módulos detectados. Manteniendo pulsada una pestaña de módulo se arrastra
+      para cambiar el orden; nunca sube por encima de Información.
+   C. La primera pestaña de módulo lleva la casita arriba a la derecha: es la página de inicio.
+      Al poner otra encima, la casita pasa a esa.
+   D. El orden se guarda en el móvil. Un módulo detectado por primera vez se coloca al final.
+   E. Si la lista no cabe en pantalla, mientras se arrastra no se desplaza sola.
+   F. "Restaurar preferencias" también restablece el orden de los módulos.
+
+5. Versión de desarrollo: se ven las 5 pestañas y las 5 páginas aunque no haya nada conectado.
+   Las páginas de Confort, Crucero y Seguridad son de momento un aviso de "módulo en desarrollo".
+
+6. versionCode 30, versionName 1.7.1. Nueva dependencia: androidx.viewpager2 1.1.0.
+
+Archivos tocados: MainActivity.kt, app/build.gradle.kts, gradle/libs.versions.toml.
+Nuevo: res/drawable/ic_page_home.xml (Material Icons, Apache 2.0).
+
+7. Firma de las compilaciones de prueba (añadido el 17/12)
+   A. Nueva clave del proyecto: keystore/ltrconnect-dev.jks (configurada en app/build.gradle.kts,
+      signingConfigs "debug").
+   B. Android Studio y la nube firman igual: un APK se puede instalar encima del otro sin desinstalar.
+   C. Solo para pruebas. Para publicar en Google Play se creará otra clave de publicación.

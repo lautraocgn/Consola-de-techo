@@ -1,0 +1,8 @@
+LTR Connect v1.4.9
+- Porcentajes de L1-L4 separados del porcentaje PWM instantáneo de LIGHTSTATE.
+- Solicita y actualiza la configuración de intensidades mediante LIGHTCFG.
+- Iconos de luces monocromáticos tintados según estado; estados desconocidos al inicio/desconexión.
+- Identificación BLE MODULE solicitada también en GET, para evitar perder el aviso inicial.
+- Oculta el contenido de navegación cuando no se detecta el módulo y muestra el aviso solicitado.
+- Limpia telemetría al desconectarse.
+- VersionCode 16.

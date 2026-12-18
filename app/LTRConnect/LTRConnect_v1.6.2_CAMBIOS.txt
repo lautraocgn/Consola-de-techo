@@ -1,0 +1,34 @@
+LTR CONNECT v1.6.2 (base v1.6.1). Sin cambios de protocolo: sigue valiendo para firmware WROOM32E v0.9.9.
+Estado: redactado. No compilado. No probado en el móvil.
+
+1. Dos versiones de la app (product flavors en app/build.gradle.kts):
+   - cliente:    la de siempre. "Módulo Navegación" solo aparece con el módulo conectado.
+   - desarrollo: solo para Lautaro. Se llama "LTR Connect DEV", id com.ltrworks.connect.dev,
+                 versión "1.6.2-dev". Se instala JUNTO a la de cliente, sin sustituirla.
+   En Android Studio: Build > Select Build Variant > elegir desarrolloDebug (o clienteDebug).
+   La variante de cliente no contiene el modo desarrollo (DEV_BUILD = false se elimina al compilar).
+
+2. Modo desarrollo (solo en la versión desarrollo):
+   - Menú "Módulo Navegación" y todas sus páginas visibles aunque no haya módulo conectado.
+   - Pantalla principal con todas las tarjetas (con "—" mientras no haya datos), en lugar del panel
+     "Ningún módulo conectado".
+   - Aviso naranja "MODO DESARROLLO" en la cabecera, y aviso en Módulo Navegación cuando no hay conexión:
+     las pantallas se ven, pero los cambios NO se envían al módulo (sendCommand sigue exigiendo conexión).
+   - Información muestra "Acceso técnico: versión de desarrollo".
+
+3. Cambio rápido entre vista desarrollador y vista usuario (solo versión desarrollo):
+   - Tocar el aviso de la cabecera: "MODO DESARROLLO ⇄" (naranja) <-> "VISTA USUARIO ⇄" (gris).
+   - O en Preferencias, interruptor "Vista desarrollador".
+   - En vista usuario la app se comporta igual que la de cliente. La elección se recuerda al cerrar.
+
+4. Icono propio de la versión desarrollo: el mismo logo con el marco en ámbar (color del aviso
+   "MODO DESARROLLO"). Está en app/src/desarrollo/res/drawable/ic_ltr_mark.png y sustituye al de
+   src/main solo en la variante desarrollo. La de cliente mantiene su icono.
+
+5. Preparado para el futuro: todo pasa por navigationModuleVisible() = módulo detectado O acceso técnico.
+   El desbloqueo por desafío firmado para soporte a clientes se añadirá en devAccessActive.
+
+6. versionCode 28, versionName 1.6.2.
+
+Archivos tocados: app/build.gradle.kts, MainActivity.kt,
+nuevo app/src/desarrollo/res/values/strings.xml (nombre "LTR Connect DEV").

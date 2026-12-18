@@ -1,0 +1,12 @@
+LTR Connect v1.5.6 - Ajustes de iluminación y pestaña adaptable
+
+Base: proyecto LTR Connect v1.5.5.
+
+Cambios:
+- Botones +/- de iluminación con contorno visible, tamaño 32 dp y forma circular.
+- Fader ampliado reduciendo ligeramente los márgenes laterales de la tarjeta y del fader.
+- Visualización de tiempos en unidades legibles: ms, s, min (combinadas cuando corresponde); el valor BLE sigue expresándose en ms.
+- Tarjetas de pestañas del menú lateral con altura adaptable al contenido y altura mínima de 66 dp para evitar recortes con tamaño de texto grande.
+- Versión Android 1.5.6 (versionCode 22).
+
+Estado: revisión estática realizada. Compilación Gradle no disponible por falta de conectividad para descargar Gradle 9.6.0. No probado en dispositivo.

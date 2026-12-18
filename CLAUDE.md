@@ -48,6 +48,8 @@ La app Android **LTR Connect** es una sola app multi-módulo (desde v1.7.0) que 
 - `WROOM32E/Consola_Techo_WROOM32E/` — firmware NAV (ESP32-WROOM-32E). Carpeta de nombre fijo; un commit por versión: `WROOM32E vX.Y.Z: …`. Tags `wroom-vX.Y.Z`.
 - `CTRL/Modulo_Control/` — firmware CTRL (ESP32-C3 Zero por ahora). Commits `CTRL vX.Y.Z: …`. Tags `ctrl-vX.Y.Z`.
 - CRUC — su código vive en el repo **`lautraocgn/Proyecto-Control-Crucero`** (privado). Este repo sigue siendo la fuente común: el protocolo CAN y las decisiones compartidas se escriben aquí, no allá. `CRUC/README.md` solo apunta a ese repo.
+- `app/LTRConnect/` — código de la app Android **LTR Connect** (Android Studio). Carpeta de nombre fijo; un commit por versión: `App vX.Y.Z: …`. Tags `app-vX.Y.Z`. Protocolo BLE en `app/LTRConnect/BLE_PROTOCOL_LTR_CONNECT_1_3.txt`. Cualquier módulo que agregue o cambie comandos BLE o pestañas de la app lo hace aquí, por PR.
+  - El keystore de pruebas (`keystore/ltrconnect-dev.jks`) **no** está en el repo: está en la Biblioteca del proyecto Consola de techo y en el PC del usuario. Sin él la app compila igual con la firma debug normal.
 - `common/` — (futuro) código compartido del bus CAN.
 - `docs/` — documentación común.
 - `ESP32-C3/` y archivos sueltos de la raíz — firmware antiguo de pantalla (hasta V2.0, oct. 2026). Solo referencia.
@@ -63,7 +65,8 @@ La app Android **LTR Connect** es una sola app multi-módulo (desde v1.7.0) que 
 7. El usuario compila en **Arduino IDE (núcleo esp32 3.3.x)** en su PC y prueba en el banco y en el vehículo.
 8. Cada versión nueva de firmware o app se entrega también como carpeta nueva en la carpeta del PC del usuario (nunca borrar las anteriores).
 9. Distinguir siempre: redactado / compilado / probado en hardware / confirmado por el usuario. No declarar probado lo que no se probó.
-10. Principios: solución sencilla y verificable primero, cambios pequeños, no introducir cambios no pedidos, no romper lo aprobado, evitar `delay()` en lógica reactiva. Nunca conectar 12 V del vehículo directamente a un GPIO.
+10. **GitHub es un misterio para el usuario.** Claude hace todo el trabajo de git/GitHub (ramas, commits, PR). Si el usuario tiene que hacer algo (normalmente tocar "Merge pull request" → "Confirm merge" → "Delete branch"), explicárselo paso a paso, botón por botón, muy simple y desde el móvil. Avisar qué PR **no** tocar.
+11. Principios: solución sencilla y verificable primero, cambios pequeños, no introducir cambios no pedidos, no romper lo aprobado, evitar `delay()` en lógica reactiva. Nunca conectar 12 V del vehículo directamente a un GPIO.
 
 ## 5. Seguridad
 

@@ -1,0 +1,10 @@
+<resources>
+    <style name="Base.Theme.LTRConnect" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:statusBarColor">#080D13</item>
+        <item name="android:navigationBarColor">#080D13</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Theme.LTRConnect" parent="Base.Theme.LTRConnect" />
+</resources>

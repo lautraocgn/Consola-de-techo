@@ -1,0 +1,109 @@
+LTR CONNECT 1.3.0 — CONTRATO BLE ADICIONAL PARA FIRMWARE WROOM
+
+Servicio GATT existente (no cambia):
+  Service: 4fafc201-1fb5-459e-8fcc-c5c9c331914b
+  DATA:    beb5483e-36e1-4688-b7f5-ea07361b26a9
+  CONTROL: beb5483e-36e1-4688-b7f5-ea07361b26aa
+  STATE:   beb5483e-36e1-4688-b7f5-ea07361b26ab
+
+Las órdenes siguientes se escriben como texto UTF-8 en CONTROL. Los estados se notifican como texto UTF-8 en STATE.
+Este contrato es la interfaz que deberá implementar el firmware coordinado; la app 1.3.0 no funcionará en estas funciones con el firmware v0.6.1 sin actualizar.
+
+ÓRDENES CONTROL
+  GET_CONFIG
+      Solicita al ESP32 el envío de la configuración persistente actual.
+  ZERO,LONG
+      Pone a cero exclusivamente el offset de inclinación longitudinal.
+  ZERO,LAT
+      Pone a cero exclusivamente el offset de inclinación lateral.
+  ALT_REF,<metros>
+      Establece la altitud conocida actual en metros como referencia barométrica y la guarda en NVS.
+  ALT_RESET
+      Elimina la referencia manual de altitud y vuelve al cálculo barométrico sin esa corrección.
+  TEMP_OFFSET,OUT,<grados_C>
+      Ajuste exterior SHT40, rango -5.0 a +5.0 °C, paso 0.1 °C.
+  TEMP_OFFSET,IN,<grados_C>
+      Ajuste interior AHT20, rango -5.0 a +5.0 °C, paso 0.1 °C.
+  TILT_ALARM,LONG,<0|1>,<grados>
+      Configura umbral y habilitación independiente de alarma longitudinal.
+  TILT_ALARM,LAT,<0|1>,<grados>
+      Configura umbral y habilitación independiente de alarma lateral.
+  MAGCAL_START / MAGCAL_PAUSE / MAGCAL_RESUME / MAGCAL_CANCEL
+      Control de sesión de calibración magnética 2D X/Y. El ESP32 captura, ajusta la elipse,
+      valida, aplica y guarda; la app no calcula ni persiste coeficientes magnéticos.
+
+NOTIFICACIONES STATE
+  CFG,ALT_REF,<metros|NONE>
+  CFG,TEMP_OUT,<grados_C>
+  CFG,TEMP_IN,<grados_C>
+  CFG,TILT_LONG_THRESHOLD,<grados>
+  CFG,TILT_LAT_THRESHOLD,<grados>
+  CFG,TILT_LONG_ENABLED,<0|1>
+  CFG,TILT_LAT_ENABLED,<0|1>
+  MAGCAL,IDLE
+  MAGCAL,CAPTURING,<porcentaje>
+  MAGCAL,PAUSED,<porcentaje>
+  MAGCAL,DONE,100
+  MAGCAL,ERROR,<codigo>
+
+La telemetría DATA conserva la trama actual de 9 campos. Los valores de temperatura transmitidos deberán ser los valores corregidos por los offsets almacenados en el ESP32. Altitud y presión seguirán procediendo del BMP280/ESP32.
+
+SEGURIDAD Y CONSISTENCIA
+- El firmware debe validar rangos y formato antes de modificar parámetros.
+- Cada cambio se persiste en NVS y se confirma mediante CFG con el valor realmente aplicado.
+- Las alarmas deben arrancar deshabilitadas si no hay configuración previa.
+- ZERO,LONG no puede modificar ZERO,LAT ni viceversa.
+- Una calibración magnética cancelada o fallida no sustituye la calibración válida anterior.
+- ALT_RESET elimina solo la referencia de altitud; no toca otros parámetros.
+- Las funciones de consola deben seguir operativas aunque BLE se desconecte.
+
+ADICIÓN PROPUESTA — OFFSET MANUAL DEL RUMBO (requiere firmware coordinado)
+  MAG_OFFSET,<delta_deg>
+      El valor es el offset aditivo calculado por la app, normalizado en [-180,180].
+      El firmware deberá aplicarlo después del cálculo de rumbo/ellipse correction,
+      persistirlo independientemente y confirmar mediante:
+  CFG,MAG_OFFSET,<delta_deg>
+      MAG_OFFSET,0.00 restablece únicamente el offset manual, sin borrar la calibración de elipse.
+
+ADICIÓN v1.6.1 — SENSOR DE LUZ (LDR), firmware WROOM32E v0.9.9
+  LDR_GET
+      Pide la configuración y la lectura actual del LDR. La app lo envía cada segundo
+      mientras la página "Sensor de luz" está abierta.
+  LDR_CFG,<auto 0|1>,<umbral>,<histeresis>,<estabilidad_s>,<invertido 0|1>
+      auto        0 = tema solo manual (botón MODO), 1 = cambio automático día/noche.
+      umbral      ADC 0-4095 en que pasa a NOCHE. Rango 50-4045.
+      histeresis  ADC, margen para volver a DÍA. Rango 20-1000.
+      estabilidad segundos que debe mantenerse la condición. Rango 1-60.
+      invertido   0 = lectura menor es más oscuro (noche si < umbral, día si > umbral+hist)
+                  1 = lectura mayor es más oscuro (noche si > umbral, día si < umbral-hist)
+      Debe cumplirse umbral+hist <= 4095 (normal) o hist <= umbral (invertido).
+      Se guarda en NVS (ldrAuto, ldrUmb, ldrHist, ldrEst, ldrInv) y se confirma con CFG,LDR.
+      Valores fuera de rango: ERROR,LDR_RANGE (no se cambia nada).
+  CFG,LDR,<auto>,<umbral>,<hist>,<estab_s>,<inv>,<adc_filtrado|-1>,<DIA|NOCHE>
+      Respuesta a LDR_GET y LDR_CFG; también forma parte de GET_CONFIG.
+      adc_filtrado = -1 si aún no hay lectura. DIA|NOCHE = tema que dicta el LDR.
+  Por defecto (NVS vacía): auto 0, umbral 1200, histéresis 200, 3 s, sentido normal.
+
+ADICIÓN v1.7.0 — IDENTIFICACIÓN DE MÓDULOS
+  Cada módulo envía por STATE, al conectar y en cada GET:
+    MODULE,LTR_CONSOLE_V1   Módulo Navegación
+    MODULE,LTR_CTRL_V1      Módulo Control
+    MODULE,LTR_CONF_V1      Módulo Confort      (reservado)
+    MODULE,LTR_CRUC_V1      Control Crucero     (reservado)
+    MODULE,LTR_SEC_V1       Módulo Seguridad    (reservado)
+  Todos usan el mismo servicio y las tres características DATA, CONTROL y STATE (la app exige las tres).
+
+ADICIÓN v1.7.0 — MÓDULO CONTROL, firmware CTRL v0.1.0 (ESP32-C3, DS18B20 "T1")
+  DATA, cada segundo:
+    CTRL,T1,<°C con 1 decimal | --->,<estado>     estado 0 normal · 1 alarma · 2 sensor averiado
+  Órdenes CONTROL:
+    GET                               MODULE + configuración + telemetría
+    GET_CONFIG                        configuración
+    CTRL_ALARM,T1,<0|1>,<umbral °C>   habilita/deshabilita la alarma y fija el umbral (-40.0 a 125.0)
+  Notificaciones STATE:
+    CFG,CTRL_FW,<versión>
+    CFG,CTRL_ALARM,T1,<0|1>,<umbral>
+    CFG,CTRL_SENSOR,T1,<DS18B20|NONE>
+    ALARM,T1,<1 activa|0 desactivada>,<°C|--->     evento al cambiar
+    ERROR,CTRL_ALARM
+  La alarma se desactiva al bajar 2,0 °C por debajo del umbral. Se guarda en NVS del módulo.

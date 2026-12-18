@@ -4,6 +4,10 @@ Sistema modular LTR: consola de techo (navegación) y módulos comunicados por b
 
 Antes de trabajar en cualquier módulo, leer [`CLAUDE.md`](CLAUDE.md) (módulos, reglas y documentos comunes) y [`docs/`](docs/) (protocolo CAN y decisiones).
 
+## App
+
+`app/LTRConnect/`: app Android LTR Connect (multi-módulo). Abrir la carpeta en Android Studio.
+
 ## Firmware
 
 | Carpeta | Placa | Qué es |

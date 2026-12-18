@@ -1,0 +1,30 @@
+LTR CONNECT v1.5.9 (base v1.5.8). Requiere firmware WROOM32E v0.9.5 para la página "Energía y reposo".
+Estado: redactado. No compilado. No probado en el móvil.
+
+1. Configuración sencilla / avanzada
+   - Casilla "Configuración avanzada" arriba de las páginas Iluminación y Energía y reposo.
+     Es un ajuste único de la app (se recuerda al cerrarla): si se activa en una página, vale para las dos.
+   - Modo sencillo (por defecto): cada tiempo se elige con 4 botones de valores predeterminados.
+     El botón del valor actual se marca en azul. Si el valor guardado en el módulo no es uno de ellos,
+     se ve el valor exacto arriba y ningún botón queda marcado.
+   - Modo avanzado: exactamente como hasta ahora (slider y botones -/+).
+
+   Valores predeterminados:
+     Cortesía tras desbloqueo ....... 15 s | 30 s | 1 min | 2 min
+     Cortesía tras bloqueo .......... 5 s | 10 s | 20 s | 30 s
+     Máximo con puerta abierta ...... 1 min | 3 min | 5 min | 10 min
+     Retardo tras cierre de puerta .. 10 s | 20 s | 30 s | 1 min
+     Temporizador manual ............ 1 min | 3 min | 5 min | 10 min
+     Cortesía tras retirar contacto . 10 s | 20 s | 30 s | 1 min
+     Fade-in / Fade-out ............. 0 ms | 500 ms | 1 s | 2 s
+     Reposo tras bloqueo ............ 30 s | 1 min | 2 min | 5 min
+     Reposo sin bloqueo (respaldo) .. 6 h | 12 h | 24 h | 48 h
+
+2. Nueva página Módulo Navegación > "Energía y reposo"
+   - Reposo tras bloqueo  -> SLEEP_DELAY_S,<10-3600>  (avanzado: slider, -/+ de 5 s)
+   - Reposo sin bloqueo   -> SLEEP_TIMEOUT_MIN,<1-10080> (avanzado: slider, -/+ de 10 min)
+   - Estado y botón "Actualizar estado" (SLEEP_GET): muestra cuánto falta para el reposo.
+   - Lee CFG,SLEEP_DELAY_S / CFG,SLEEP_TIMEOUT_MIN (GET_CONFIG al conectar) y CFG,SLEEP,...
+   - Con un firmware anterior a v0.9.5 muestra "Sin datos del módulo".
+
+3. versionCode 25, versionName 1.5.9.

@@ -1,0 +1,7 @@
+<resources>
+    <color name="ltr_dark_background">#080D13</color>
+    <color name="ltr_light_background">#DBE9F4</color>
+    <color name="ltr_blue">#6399FF</color>
+    <color name="ltr_green">#31D28C</color>
+    <color name="ltr_outline">#6B7296</color>
+</resources>

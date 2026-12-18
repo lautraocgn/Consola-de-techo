@@ -1,0 +1,12 @@
+LTR Connect v1.5.5 - Correcciones sección Iluminación
+
+Base: proyecto LTR Connect v1.5.4 entregado anteriormente.
+
+Cambios:
+- Actualización independiente de los elementos de la pantalla principal cuando se recibe identificación MODULE; elimina la dependencia de que el placeholder esté inicializado para actualizar el estado de conexión.
+- Fader con curva cuadrática (1000 pasos internos), concentrando resolución en el tramo inferior y manteniendo el recorrido hasta el máximo.
+- Botones +/- reducidos a 34 dp para ampliar el recorrido del fader.
+- Icono de información circular.
+- Popup informativo personalizado, fondo oscuro, borde azul, icono, cierre X y botón Entendido, con dim de fondo.
+
+No compilado. Revisión estática de los bloques modificados realizada. No probado en dispositivo.

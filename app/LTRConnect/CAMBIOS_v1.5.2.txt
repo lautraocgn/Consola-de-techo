@@ -1,0 +1,16 @@
+LTR Connect v1.5.2 — correcciones solicitadas
+
+- Desconexión GATT con status de error: limpia identificación, telemetría, estados de cortesía, menú y datos funcionales, y vuelve a mostrar la pantalla desconectada.
+- La pantalla sin módulo oculta todos los elementos funcionales y usa la gráfica decorativa aprobada (montañas y huella de neumático) extraída de la maqueta aprobada.
+- Iconos de luces OFF en gris neutro; ON en amarillo.
+- Fader de intensidad abierto: actualiza valor y posición en vivo cuando llega LIGHTCFG desde controles físicos.
+- Se elimina la interfaz Luz ambiente asociada a GPIO1.
+- Se elimina el texto «TELEMETRÍA BLE · lecturas del módulo».
+- El estado conectado se muestra como «Conectado a LTR Connect».
+
+Firmware complementario v0.8.8:
+- GPIO1 queda exclusivamente como TXD de diagnóstico; se elimina la toma de PWM y Serial.end().
+- Cambios de brillo desde pulsación física sincronizan configuración persistente y publican LIGHTCFG/LIGHTSTATE para la app.
+- Eventos de toggle físicos publican estado BLE.
+
+Verificación: revisión estática y conteo básico de delimitadores. No compilado ni probado en hardware/dispositivo.

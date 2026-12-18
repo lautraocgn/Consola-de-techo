@@ -1,0 +1,12 @@
+LTR Connect 1.3.0 — ampliación: ajuste manual de offset de brújula
+
+- Añadido control en Sensores > Calibración para introducir rumbo de referencia en grados.
+- Añadida selección de referencia cardinal: N, NE, E, SE, S, SO, O, NO.
+- La app toma el rumbo actual de la telemetría y calcula la diferencia angular mínima.
+- Envío BLE propuesto: MAG_OFFSET,<delta_deg>.
+- Añadido botón de restablecimiento del offset a cero.
+- El offset es independiente de la calibración de elipse; no la sustituye ni la borra.
+- Contrato de confirmación previsto: CFG,MAG_OFFSET,<delta_deg>.
+
+Pendiente: implementación coordinada del comando, aplicación y persistencia en firmware ESP32.
+Compilación Android no comprobada: el entorno de esta sesión no pudo descargar Gradle por falta de red.

@@ -1,0 +1,39 @@
+LTR CONNECT v1.7.0 (base v1.6.2). Cambio de versión mayor: la app pasa a ser multimódulo.
+Firmware compatible: WROOM32E v0.9.9 (Módulo Navegación, sin cambios) y Módulo Control CTRL v0.1.0.
+Estado: compilado en la nube (Gradle 9.6, AGP 9.5.1, SDK 37): clienteDebug y desarrolloDebug OK.
+        No probado en el móvil.
+
+1. Módulos LTR (enum LtrModulo): Navegación, Control, Confort, Control Crucero y Seguridad.
+   Cada uno tiene su pestaña en el menú lateral, con icono propio.
+   - Versión cliente: solo se ve la pestaña del módulo conectado.
+   - Versión desarrollo: se ven todas (como ya pasaba con Navegación).
+   La app reconoce el módulo por el mensaje MODULE,... que envía al conectar:
+     MODULE,LTR_CONSOLE_V1 = Navegación · MODULE,LTR_CTRL_V1 = Control
+     Reservados: MODULE,LTR_CONF_V1 · MODULE,LTR_CRUC_V1 · MODULE,LTR_SEC_V1
+   Un MODULE desconocido se apunta en el registro de incidencias.
+   El menú lateral ahora se puede desplazar (con todas las pestañas no cabía).
+
+2. Módulo Control (nuevo):
+   - Pantalla principal: tarjeta "MÓDULO CONTROL · TEMPERATURA T1" con la temperatura y el estado
+     (Normal / ⚠ ALARMA DE TEMPERATURA / Sensor desconectado / Sin datos). En alarma el borde y el
+     valor se ponen en rojo. Tocando la tarjeta se abre su pestaña.
+   - Pestaña "Módulo Control": lectura de T1, interruptor de alarma y umbral con botones −5, −0,5,
+     +0,5 y +5 °C. El umbral se envía 0,7 s después del último toque (CTRL_ALARM,T1,<0|1>,<umbral>)
+     y se muestra el valor que confirma el módulo (CFG,CTRL_ALARM,...). Botón "Volver a leer
+     configuración". Muestra sensor detectado y versión de firmware.
+   - Al saltar la alarma: aviso emergente, vibración (si está activada en Preferencias) y anotación
+     en el registro de incidencias (Información). Al desactivarse, aviso corto.
+   - La temperatura respeta la unidad elegida (°C/°F). El umbral se muestra siempre en °C.
+   - Al desconectar, todos los datos del Módulo Control vuelven a "Sin datos".
+
+3. Pestañas preparadas sin funciones: Módulo Confort, Control Crucero y Módulo Seguridad.
+   Muestran la lista de funciones previstas. En Control Crucero queda escrito que la app solo
+   informa y configura con el crucero apagado: nunca lo activa ni acelera (regla de seguridad del CAN).
+
+4. Información: indica qué módulo está conectado y, en el Módulo Control, su versión de firmware.
+
+5. versionCode 29, versionName 1.7.0.
+
+Archivos tocados: app/build.gradle.kts, MainActivity.kt, BLE_PROTOCOL_LTR_CONNECT_1_3.txt (anexo v1.7.0).
+Nuevos: res/drawable/ic_menu_engine.xml, ic_menu_comfort.xml, ic_menu_cruise.xml, ic_menu_security.xml
+(iconos de Material Icons, licencia Apache 2.0).

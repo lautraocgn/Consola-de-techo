@@ -1,0 +1,8 @@
+LTR CONNECT v1.6.0 (base v1.5.9). Para firmware WROOM32E v0.9.8.
+Estado: redactado. No compilado. No probado en el móvil.
+
+1. Luz ambiente: al conectar, el slider se coloca en el valor real del LED (CFG,AMBIENT_PWM,<0-100> de GET_CONFIG)
+   en vez de quedarse en 0. Mover el slider sigue enviando AMBIENT_PWM igual que antes.
+   Con un firmware anterior a v0.9.8 el slider sigue empezando en 0.
+
+2. versionCode 26, versionName 1.6.0.

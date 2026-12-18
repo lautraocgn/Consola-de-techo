@@ -1,0 +1,10 @@
+LTR Connect 1.2.3 — cambios
+
+1. Catálogo de ilustraciones de cabecera ampliable, sin límite fijo de cinco opciones.
+2. Cada ilustración del catálogo muestra una miniatura y su descripción en Ajustes > Cabecera.
+3. Las opciones se generan desde una lista de recursos con identificadores estables. Para incorporar otra ilustración en una actualización futura, se añade su archivo a drawable-nodpi y una entrada al catálogo; no es necesario modificar el selector.
+4. Se conserva la opción «Sin ilustración» y la selección existente «Montero».
+5. Versión Android actualizada a versionName 1.2.3 y versionCode 3.
+6. Se conservan los cambios BLE y de presentación incluidos en la versión 1.2.2.
+
+Validación: revisión estática de los cambios y estructura del paquete. No se pudo ejecutar Gradle porque el entorno no pudo acceder a services.gradle.org para descargar Gradle 9.6.0. No compilado ni probado en dispositivo.

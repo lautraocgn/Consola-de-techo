@@ -32,6 +32,7 @@ La app Android **LTR Connect** es una sola app multi-módulo (desde v1.7.0) que 
 | `docs/protocolo-can/` | Protocolo CAN entre módulos. **Vale el apartado 40 del documento de decisiones v20; si hay diferencias con `Protocolo_CAN_Consola_Techo_v0_2.md`, manda el apartado 40.** |
 | `docs/decisiones/` | Registro consolidado de decisiones del proyecto (APROBADO / PREVISTO / PROPUESTA / PENDIENTE…). |
 | `docs/hardware/` | Pinouts de las placas. |
+| `docs/guia-visual/` | **Guía visual común**: colores día/noche, fuentes y disposición de la pantalla NAV y de la app. Toda pantalla nueva de un módulo la sigue. |
 | `docs/Logica_funcionamiento_*.md` | Lógica de funcionamiento de la consola (NAV). |
 
 ### Reglas del protocolo CAN

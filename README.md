@@ -1,12 +1,16 @@
 # Consola de techo
 
-Proyecto de instrumentación, iluminación y gestión energética para el Mitsubishi Montero.
+Sistema modular LTR: consola de techo (navegación) y módulos comunicados por bus CAN (confort, control, control crucero, seguridad), con la app LTR Connect.
+
+Antes de trabajar en cualquier módulo, leer [`CLAUDE.md`](CLAUDE.md) (módulos, reglas y documentos comunes) y [`docs/`](docs/) (protocolo CAN y decisiones).
 
 ## Firmware
 
 | Carpeta | Placa | Qué es |
 |---|---|---|
 | `WROOM32E/Consola_Techo_WROOM32E/` | ESP32-WROOM-32E | Firmware principal de la consola (pantalla NV3007 428x142, BLE, DS2413, sleep). |
+| `CTRL/Modulo_Control/` | ESP32-C3 Zero | Módulo control de motor (nodo CAN 3), módulo de pruebas de la app. |
+| `CRUC/` (solo un enlace) | Por definir | Control crucero (nodo CAN 4): el código está en el repo privado `Proyecto-Control-Crucero`. |
 | `ESP32-C3/` | ESP32-C3 Zero | Firmware anterior de la pantalla NV3007 (hasta V2.0, octubre 2026). |
 
 ### Cómo se guardan las versiones del WROOM32E

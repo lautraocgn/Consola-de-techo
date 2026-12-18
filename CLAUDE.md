@@ -2,7 +2,7 @@
 
 Este repositorio es la **fuente común de verdad** de todos los proyectos de Claude que trabajan en el sistema modular LTR
 (consola de techo / navegación, control crucero, módulo control, confort, seguridad y la app LTR Connect).
-Cada módulo puede tener su propio proyecto de Claude, pero **todos leen y escriben aquí**. La memoria de un proyecto de
+Cada módulo puede tener su propio proyecto de Claude (y hasta su propio repo de código), pero **lo común se lee y se escribe aquí**. La memoria de un proyecto de
 Claude no la ven los demás: lo que tenga que saber otro módulo se escribe en este repo.
 
 Leé este archivo entero antes de empezar cualquier trabajo, en cualquier proyecto.
@@ -14,7 +14,7 @@ Leé este archivo entero antes de empezar cualquier trabajo, en cualquier proyec
 | 1 | **NAV** — Consola de techo / navegación | Pantalla NV3007, rumbo, sensores, luces de cortesía, BLE | `WROOM32E/` | En desarrollo (v0.9.x) |
 | 2 | **CONF** — Confort | Coming/leaving home, luces automáticas, intermitentes, cierre de ventanillas… | — | Por definir |
 | 3 | **CTRL** — Control de motor | Temperaturas y presiones del motor; módulo de pruebas para la app | `CTRL/` | v0.1.0 (PR #3) |
-| 4 | **CRUC** — Control crucero | Crucero independiente: palanca y LCD propios, velocidad del tablero + GPS | `CRUC/` | En diseño (proyecto aparte) |
+| 4 | **CRUC** — Control crucero | Crucero independiente: palanca y LCD propios, velocidad del tablero + GPS | repo aparte `lautraocgn/Proyecto-Control-Crucero` (privado) | En diseño (proyecto aparte) |
 | 5 | **SEC** — Seguridad | Alarma avanzada (futuro) | — | Futuro |
 | 6 | ENT | Adaptador de entradas del vehículo (enchufable en cualquier módulo) | — | Definido en el protocolo |
 | 15 | DIAG | Diagnóstico | — | Reservado |
@@ -47,7 +47,7 @@ La app Android **LTR Connect** es una sola app multi-módulo (desde v1.7.0) que 
 
 - `WROOM32E/Consola_Techo_WROOM32E/` — firmware NAV (ESP32-WROOM-32E). Carpeta de nombre fijo; un commit por versión: `WROOM32E vX.Y.Z: …`. Tags `wroom-vX.Y.Z`.
 - `CTRL/Modulo_Control/` — firmware CTRL (ESP32-C3 Zero por ahora). Commits `CTRL vX.Y.Z: …`. Tags `ctrl-vX.Y.Z`.
-- `CRUC/` — firmware CRUC (pendiente). Commits `CRUC vX.Y.Z: …`. Tags `cruc-vX.Y.Z`.
+- CRUC — su código vive en el repo **`lautraocgn/Proyecto-Control-Crucero`** (privado). Este repo sigue siendo la fuente común: el protocolo CAN y las decisiones compartidas se escriben aquí, no allá. `CRUC/README.md` solo apunta a ese repo.
 - `common/` — (futuro) código compartido del bus CAN.
 - `docs/` — documentación común.
 - `ESP32-C3/` y archivos sueltos de la raíz — firmware antiguo de pantalla (hasta V2.0, oct. 2026). Solo referencia.

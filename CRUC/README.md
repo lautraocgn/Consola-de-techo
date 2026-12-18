@@ -1,10 +1,10 @@
 # CRUC — Control crucero (nodo CAN 4)
 
-Firmware del módulo de control crucero. Se diseña en su propio proyecto de Claude, pero sigue el protocolo CAN común de
-`docs/protocolo-can/` (apartado 40 del documento de decisiones v20, sección 40.8 "Mensajes de CRUC").
+El código del control crucero está en su propio repo: **`lautraocgn/Proyecto-Control-Crucero`** (privado), con su propio proyecto de Claude.
 
-- Funcionamiento independiente: palanca propia y LCD propio; velocidad del tablero + GPS. Alimentado con contacto.
-- Estados previstos: OFF / LISTO / ACTIVO / SUSPENDIDO / FALLO.
-- NAV puede mostrar opcionalmente sus datos, para poder venderlo con o sin LCD.
+Lo común con los demás módulos sigue estando en **este** repo y se cambia solo aquí:
+- Protocolo CAN: `docs/protocolo-can/` (apartado 40 del documento de decisiones v20, sección 40.8 "Mensajes de CRUC").
+- Reglas de trabajo y tabla de módulos: `CLAUDE.md`.
 
-Pendiente: placa, pinout y primera versión del firmware (`CRUC/Modulo_Crucero/Modulo_Crucero.ino`, commits `CRUC vX.Y.Z: …`).
+Resumen del módulo: funcionamiento independiente, palanca y LCD propios, velocidad del tablero + GPS, alimentado con contacto.
+Estados previstos OFF / LISTO / ACTIVO / SUSPENDIDO / FALLO. NAV puede mostrar opcionalmente sus datos.

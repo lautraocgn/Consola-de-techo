@@ -18,6 +18,7 @@
 #include <Adafruit_ADS1X15.h>
 #include <string.h>
 #include <esp_sleep.h>
+#include <esp_mac.h>    // v1.0.0: MAC Bluetooth para el sufijo del nombre BLE
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
 
@@ -25,7 +26,11 @@
 extern Preferences preferencias;
 extern bool preferenciasDisponibles;
 // ==================================================
-// CONSOLA DE TECHO - ESP32-WROOM-32E - v0.9.9 CICLO DE USO + PANTALLA + DEEP SLEEP + ENTRADAS DIRECTAS/ADS1115 + LDR CONFIGURABLE
+// CONSOLA DE TECHO - ESP32-WROOM-32E - v1.0.0 CICLO DE USO + PANTALLA + DEEP SLEEP + ENTRADAS DIRECTAS/ADS1115 + LDR CONFIGURABLE
+// Cambios v1.0.0 (base v0.9.9, sin modificar; esto es una copia nueva):
+//  - Nombre BLE único por placa: "Módulo Navegación XXXX", con XXXX = 4 últimos dígitos hexadecimales
+//    de la MAC Bluetooth. Así se distinguen dos consolas iguales (cliente con dos coches).
+//    La app LTR Connect sigue identificando el módulo por MODULE,LTR_CONSOLE_V1 (sin cambios de protocolo).
 // Cambios v0.9.9 (base v0.9.8, sin modificar; esto es una copia nueva):
 //  - LDR configurable por BLE/serie y guardado en NVS: modo automático día/noche (on/off), umbral,
 //    histéresis, tiempo de estabilidad y sentido del divisor. Por defecto el automático sigue DESACTIVADO.
@@ -5251,9 +5256,9 @@ void setup() {
   factorAtenuacionHasta = factorAtenuacionActual;
   cambioLecturaLuces = millis();
 #if MONTAJE_ENTRADAS == ENTRADAS_DIRECTAS
-  Serial.println("Consola WROOM-32E v0.9.9 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas DIRECTAS");
+  Serial.println("Consola WROOM-32E v1.0.0 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas DIRECTAS");
 #else
-  Serial.println("Consola WROOM-32E v0.9.9 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas ADS1115 0x49");
+  Serial.println("Consola WROOM-32E v1.0.0 - CICLO DE USO + PANTALLA + DEEP SLEEP - entradas ADS1115 0x49");
 #endif
   Serial.printf("Arranque por %s (veces dormido: %lu)\n", nombreCausaWake(causaArranque), (unsigned long)contadorDeepSleep);
 
@@ -5329,7 +5334,12 @@ void setup() {
   gfx->fillScreen(0x0000);
 
   BLEDevice::setMTU(185);
-  BLEDevice::init("Módulo Navegación");
+  // v1.0.0: nombre único con los 4 últimos dígitos de la MAC Bluetooth (fija de cada placa).
+  char nombreBle[32];
+  uint8_t macBle[6] = {0};
+  esp_read_mac(macBle, ESP_MAC_BT);
+  snprintf(nombreBle, sizeof(nombreBle), "Módulo Navegación %02X%02X", macBle[4], macBle[5]);
+  BLEDevice::init(nombreBle);
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
 
@@ -5361,7 +5371,7 @@ void setup() {
   pAdvertising->setMinPreferred(0x06);
   BLEDevice::startAdvertising();
 
-  Serial.println("BLE listo -> Nombre: Módulo Navegación");
+  Serial.printf("BLE listo -> Nombre: %s\n", nombreBle);
 
   // Toda la inicializacion del setup ya ha terminado.
   // v0.9.5: el arranque (por desbloqueo o por alimentación) abre el ciclo con la pantalla APAGADA.

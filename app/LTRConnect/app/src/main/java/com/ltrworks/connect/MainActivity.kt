@@ -137,6 +137,7 @@ class MainActivity : Activity() {
         private const val REQUEST_SAVE_MAG_CSV = 102
         private const val PREFS_SETTINGS = "ltr_connect_settings"
         private const val PREFS_BLE = "ltr_connect_ble"
+        private const val VEHICLE_GRACE_MS = 8000L
         private const val DEFAULT_HEADER_TEXT = "LTR Connect"
         private const val DEFAULT_HEADER_STYLE = "none"
         private const val DEFAULT_SCAN_SECONDS = 60
@@ -305,11 +306,16 @@ class MainActivity : Activity() {
         val name: String get() = blePrefs.getString("device_name_$address", "Módulo LTR") ?: "Módulo LTR"
     }
     private val links = linkedMapOf<String, BleLink>()
+    // v1.8.0: vehículos
+    @Volatile private var activeVehicleId: String? = null
+    private var vehicleSwitchGraceUntil = 0L
+    private lateinit var vehicleNoticeView: TextView
     private fun linkForGatt(gatt: BluetoothGatt): BleLink? = links.values.firstOrNull { it.gatt === gatt }
-    private fun linkFor(module: LtrModulo): BleLink? = links.values.firstOrNull { it.ready && it.module == module }
+    // v1.8.0: solo cuentan los enlaces del vehículo activo; los de otro vehículo quedan «aparcados».
+    private fun linkFor(module: LtrModulo): BleLink? = links.values.firstOrNull { it.ready && it.module == module && isActiveLink(it) }
     private fun moduleConnected(module: LtrModulo): Boolean = linkFor(module) != null
-    private fun connectedModules(): List<LtrModulo> = links.values.filter { it.ready }.mapNotNull { it.module }.distinct()
-    private fun anyLinkReady(): Boolean = links.values.any { it.ready }
+    private fun connectedModules(): List<LtrModulo> = links.values.filter { it.ready && isActiveLink(it) }.mapNotNull { it.module }.distinct()
+    private fun anyLinkReady(): Boolean = links.values.any { it.ready && isActiveLink(it) }
     // Compatibilidad: el código del Módulo Navegación sigue usando estos nombres, ahora referidos a su enlace.
     private val navLink: BleLink? get() = linkFor(LtrModulo.NAV)
     private val connectedGatt: BluetoothGatt? get() = navLink?.gatt
@@ -463,6 +469,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadAppPreferences()
+        ensureVehicles()
         buildInterface()
         updateModeButtons()
         updateBankButtons()
@@ -472,6 +479,11 @@ class MainActivity : Activity() {
         if (savedDeviceAddresses().isEmpty()) {
             checkPermissionsAndScan("INITIAL", null)
         } else if (autoConnectOnOpen) {
+            // v1.8.0: unos segundos de margen para que gane el último vehículo usado si hay dos cerca.
+            if (loadVehicles().size > 1) {
+                vehicleSwitchGraceUntil = SystemClock.elapsedRealtime() + VEHICLE_GRACE_MS
+                reconnectHandler.postDelayed(vehicleGraceRunnable, VEHICLE_GRACE_MS)
+            }
             connectAllSaved()
         }
     }
@@ -534,6 +546,25 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+        // v1.8.0: aviso «también está cerca otro vehículo»; al tocarlo se cambia a ese vehículo.
+        vehicleNoticeView = TextView(this).apply {
+            textSize = 8f
+            setTextColor(DEV_ORANGE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxWidth = dp(118)
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+            background = rounded(BLACK, DEV_ORANGE, 1)
+            visibility = View.GONE
+            setOnClickListener {
+                controlFeedback(this)
+                (tag as? String)?.let { setActiveVehicle(it, auto = false) }
+            }
+        }
+        statusColumn.addView(vehicleNoticeView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(3) })
         if (BuildConfig.DEV_BUILD) {
             // v1.6.2: indicador fijo de la versión de desarrollo. Al tocarlo se alterna entre
             // vista desarrollador (todas las pestañas) y vista usuario (como la app de clientes).
@@ -1115,6 +1146,7 @@ class MainActivity : Activity() {
             headerIllustrations.any { it.id == savedHeaderStyle }) {
             savedHeaderStyle ?: DEFAULT_HEADER_STYLE
         } else DEFAULT_HEADER_STYLE
+        if (blePrefs.contains("vehicles")) applyVehicleHeader() // v1.8.0: cada vehículo tiene su cabecera
     }
 
     private fun menuTextScale(): Float {
@@ -1164,6 +1196,7 @@ class MainActivity : Activity() {
         val editor = blePrefs.edit().putStringSet("device_addresses", addresses)
             .remove("device_name_$address")
             .remove("device_module_$address")
+            .remove("device_vehicle_$address")
         if (blePrefs.getString("primary_address", null) == address) editor.remove("primary_address")
         editor.apply()
         refreshDeviceLists()
@@ -1653,49 +1686,44 @@ class MainActivity : Activity() {
             shortToast("Módulos desconectados")
             showSettingsOverlay("Conexión")
         }
-        addSettingText(settingsContent, "Módulos guardados", 10f, GRIS, true)
+        addSettingText(settingsContent, "Mis vehículos y sus módulos", 10f, GRIS, true)
         deviceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         settingsContent.addView(deviceList, marginParams())
         refreshDeviceLists()
-        addSettingText(settingsContent, "La app se conecta a la vez a todos los módulos guardados. Un módulo nuevo se añade una vez con «Buscar módulos LTR» → «Guardar y conectar»; después se conecta solo. Si un módulo se apaga (por ejemplo, al quitar el contacto), su pestaña y su página desaparecen y vuelven cuando se reconecta.", 9f, GRIS)
+        addSettingText(settingsContent, "Cada módulo pertenece a un vehículo. Un módulo nuevo se añade una vez con «Buscar módulos LTR» → «Guardar y conectar» y se elige su vehículo; después se conecta solo. El primer módulo que aparece indica con qué vehículo estás: solo se usan los módulos de ese vehículo. Si hay dos vehículos cerca gana el último usado, y arriba aparece un aviso para cambiar. Si un módulo se apaga (por ejemplo, al quitar el contacto), su pestaña y su página desaparecen y vuelven cuando se reconecta.", 9f, GRIS)
     }
 
     private fun refreshDeviceLists() {
         if (!::deviceList.isInitialized) return
         deviceList.removeAllViews()
         val saved = savedDeviceAddresses()
-        if (saved.isEmpty()) addSettingText(deviceList, "Aún no hay módulos guardados.", 10f, GRIS)
-        saved.forEach { address ->
-            val name = blePrefs.getString("device_name_$address", "Módulo LTR") ?: "Módulo LTR"
-            val link = links[address]
-            val type = (link?.module ?: blePrefs.getString("device_module_$address", null)
-                ?.let { n -> LtrModulo.values().firstOrNull { it.name == n } })?.pestana
-            val (stateText, stateColor) = linkStateText(link)
-            val card = LinearLayout(this).apply {
+        val vehicles = loadVehicles()
+        vehicles.forEach { vehicle ->
+            val active = vehicle.id == activeVehicleId
+            val vehicleCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(7), dp(5), dp(7), dp(5))
-                background = rounded(BLACK, if (link?.ready == true) GREEN else STROKE, 1)
+                setPadding(dp(7), dp(6), dp(7), dp(7))
+                background = rounded(DARK, if (active) BLUE else STROKE, if (active) 2 else 1)
             }
-            addSettingText(card, type ?: name, 11f, WHITE, true)
-            addSettingText(card, if (type != null) "$name · $address" else address, 8f, GRIS)
-            addSettingText(card, "● $stateText", 9f, stateColor, true)
-            // v1.7.3: mientras conecta, el estado parpadea para que se vea que está trabajando.
-            if (link != null && link.gatt != null && !link.ready && !link.waitingAuto) pulse(card.getChildAt(card.childCount - 1))
-            if (link?.gatt != null) {
-                addSettingButton(card, "Desconectar") {
-                    disconnectLink(link)
-                    shortToast("${type ?: name} desconectado")
-                    showSettingsOverlay("Conexión")
-                }
-            } else {
-                addSettingButton(card, "Conectar") { connectSavedDevice(address) }
-            }
-            addSettingButton(card, "Eliminar") {
-                removeSavedDevice(address)
-                shortToast("${type ?: name} eliminado de la lista")
+            addSettingText(vehicleCard, (if (active) "✓ " else "") + vehicle.nombre + (if (active && vehicles.size > 1) " · activo" else ""), 13f, if (active) BLUE else WHITE, true)
+            if (!active) addSettingButton(vehicleCard, "Usar este vehículo") {
+                setActiveVehicle(vehicle.id, auto = false)
                 showSettingsOverlay("Conexión")
             }
-            deviceList.addView(card, marginParams(5))
+            addSettingButton(vehicleCard, "Renombrar") {
+                askVehicleName("Renombrar vehículo", vehicle.nombre) { newName -> renameVehicle(vehicle.id, newName) }
+            }
+            if (vehicles.size > 1) addSettingButton(vehicleCard, "Eliminar vehículo") { confirmDeleteVehicle(vehicle) }
+            val addresses = saved.filter { vehicleIdOf(it) == vehicle.id }
+            if (addresses.isEmpty()) addSettingText(vehicleCard, "Sin módulos todavía.", 9f, GRIS)
+            addresses.forEach { address -> addSavedModuleCard(vehicleCard, address, vehicle, vehicles.size > 1) }
+            deviceList.addView(vehicleCard, marginParams(6))
+        }
+        addSettingButton(deviceList, "+ Añadir vehículo") {
+            askVehicleName("Nuevo vehículo", "") { newName ->
+                createVehicle(newName)
+                showSettingsOverlay("Conexión")
+            }
         }
         val newItems = discoveredDevices.filterKeys { it !in saved }
         if (newItems.isNotEmpty()) {
@@ -1717,6 +1745,42 @@ class MainActivity : Activity() {
             pulse(deviceList.getChildAt(deviceList.childCount - 1))
         }
         updateConnectionButtons()
+    }
+
+    // v1.8.0: tarjeta de un módulo guardado, dentro de la tarjeta de su vehículo.
+    private fun addSavedModuleCard(parent: LinearLayout, address: String, vehicle: Vehiculo, canMove: Boolean) {
+        val name = blePrefs.getString("device_name_$address", "Módulo LTR") ?: "Módulo LTR"
+        val link = links[address]
+        val type = (link?.module ?: blePrefs.getString("device_module_$address", null)
+            ?.let { n -> LtrModulo.values().firstOrNull { it.name == n } })?.nombreCorto
+        val (stateText, stateColor) = linkStateText(link)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            background = rounded(BLACK, if (link?.ready == true) GREEN else STROKE, 1)
+        }
+        // v1.8.0: «Control · Hilux» y debajo el código del módulo (4 últimos dígitos de la MAC, igual que su nombre BLE).
+        addSettingText(card, if (type != null) "$type · ${vehicle.nombre}" else name, 11f, WHITE, true)
+        addSettingText(card, "${moduleCode(address)} · $address", 8f, GRIS)
+        addSettingText(card, "● $stateText", 9f, stateColor, true)
+        // v1.7.3: mientras conecta, el estado parpadea para que se vea que está trabajando.
+        if (link != null && link.gatt != null && !link.ready && !link.waitingAuto) pulse(card.getChildAt(card.childCount - 1))
+        if (link?.gatt != null) {
+            addSettingButton(card, "Desconectar") {
+                disconnectLink(link)
+                shortToast("${type ?: name} desconectado")
+                showSettingsOverlay("Conexión")
+            }
+        } else {
+            addSettingButton(card, "Conectar") { connectSavedDevice(address) }
+        }
+        if (canMove) addSettingButton(card, "Mover a otro vehículo") { moveModuleToOtherVehicle(address) }
+        addSettingButton(card, "Eliminar") {
+            removeSavedDevice(address)
+            shortToast("${type ?: name} eliminado de la lista")
+            showSettingsOverlay("Conexión")
+        }
+        parent.addView(card, marginParams(5))
     }
 
     private fun buildAppearanceSettings() {
@@ -2684,6 +2748,9 @@ class MainActivity : Activity() {
     }
 
     private fun buildHeaderSettings() {
+        if (loadVehicles().size > 1) {
+            addSettingText(settingsContent, "Cabecera de «${activeVehicle()?.nombre ?: ""}». Cada vehículo tiene la suya.", 10f, BLUE, true)
+        }
         addSettingText(settingsContent, "Texto de cabecera · máximo 18 caracteres", 10f, GRIS)
         val edit = EditText(this).apply {
             setText(headerText)
@@ -2698,7 +2765,7 @@ class MainActivity : Activity() {
         settingsContent.addView(edit, marginParams(4))
         addSettingButton(settingsContent, "Guardar texto") {
             headerText = edit.text.toString().trim().take(18).ifBlank { DEFAULT_HEADER_TEXT }
-            settingsPrefs.edit().putString("header_text", headerText).apply()
+            saveActiveVehicleHeader()
             updateHeaderDisplay()
             showSettingsOverlay("Cabecera")
         }
@@ -2707,7 +2774,7 @@ class MainActivity : Activity() {
         addSettingButton(settingsContent,
             if (headerStyle == DEFAULT_HEADER_STYLE) "✓ Sin ilustración · LTR Connect" else "Sin ilustración · LTR Connect") {
             headerStyle = DEFAULT_HEADER_STYLE
-            settingsPrefs.edit().putString("header_style", headerStyle).apply()
+            saveActiveVehicleHeader()
             updateHeaderDisplay()
             showSettingsOverlay("Cabecera")
         }
@@ -2729,7 +2796,7 @@ class MainActivity : Activity() {
                 contentDescription = "Seleccionar ${illustration.title}"
                 setOnClickListener {
                     headerStyle = illustration.id
-                    settingsPrefs.edit().putString("header_style", headerStyle).apply()
+                    saveActiveVehicleHeader()
                     updateHeaderDisplay()
                     showSettingsOverlay("Cabecera")
                 }
@@ -2764,12 +2831,255 @@ class MainActivity : Activity() {
         addSettingButton(settingsContent, "Restaurar cabecera original") {
             headerText = DEFAULT_HEADER_TEXT
             headerStyle = DEFAULT_HEADER_STYLE
-            settingsPrefs.edit()
-                .putString("header_text", headerText)
-                .putString("header_style", headerStyle)
-                .apply()
+            saveActiveVehicleHeader()
             updateHeaderDisplay()
             showSettingsOverlay("Cabecera")
+        }
+    }
+
+    // ===================== v1.8.0: VEHÍCULOS =====================
+    // Cada módulo guardado pertenece a un vehículo (blePrefs "device_vehicle_<MAC>").
+    // Vehículos en blePrefs "vehicles" (JSON: id, name, header_text, header_style); activo en "active_vehicle".
+    // El primer módulo que aparece define el vehículo activo; los módulos de otro vehículo quedan en pausa.
+    private class Vehiculo(val id: String, var nombre: String, var headerText: String, var headerStyle: String)
+
+    private fun loadVehicles(): MutableList<Vehiculo> {
+        val array = try { JSONArray(blePrefs.getString("vehicles", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+        val list = mutableListOf<Vehiculo>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isBlank()) continue
+            list.add(Vehiculo(id, o.optString("name", "Mi vehículo"),
+                o.optString("header_text", DEFAULT_HEADER_TEXT), o.optString("header_style", DEFAULT_HEADER_STYLE)))
+        }
+        return list
+    }
+
+    private fun saveVehicles(list: List<Vehiculo>) {
+        val array = JSONArray()
+        list.forEach {
+            array.put(JSONObject().put("id", it.id).put("name", it.nombre)
+                .put("header_text", it.headerText).put("header_style", it.headerStyle))
+        }
+        blePrefs.edit().putString("vehicles", array.toString()).apply()
+    }
+
+    private fun activeVehicle(): Vehiculo? = loadVehicles().firstOrNull { it.id == activeVehicleId }
+    private fun vehicleIdOf(address: String): String? = blePrefs.getString("device_vehicle_$address", null)
+    private fun vehicleAddresses(vehicleId: String): List<String> = savedDeviceAddresses().filter { vehicleIdOf(it) == vehicleId }
+    private fun isActiveLink(link: BleLink): Boolean = vehicleIdOf(link.address).let { it == null || it == activeVehicleId }
+    private fun activeVehicleHasReadyLink(): Boolean = links.values.any { it.ready && it.module != null && isActiveLink(it) }
+    private fun moduleCode(address: String): String = address.replace(":", "").takeLast(4).uppercase()
+    private fun moduleTypeFromName(name: String): LtrModulo? = LtrModulo.values().firstOrNull { name.startsWith(it.pestana) }
+    private fun savedModuleType(address: String): LtrModulo? = links[address]?.module
+        ?: blePrefs.getString("device_module_$address", null)?.let { n -> LtrModulo.values().firstOrNull { it.name == n } }
+
+    // Primera vez con v1.8.0: lo ya guardado pasa a «Mi vehículo», con la cabecera actual.
+    private fun ensureVehicles() {
+        var list = loadVehicles()
+        if (list.isEmpty()) {
+            list = mutableListOf(Vehiculo(newVehicleId(), "Mi vehículo", headerText, headerStyle))
+            saveVehicles(list)
+        }
+        val ids = list.map { it.id }.toSet()
+        val editor = blePrefs.edit()
+        savedDeviceAddresses().forEach { if (vehicleIdOf(it) !in ids) editor.putString("device_vehicle_$it", list[0].id) }
+        activeVehicleId = blePrefs.getString("active_vehicle", null)?.takeIf { it in ids } ?: list[0].id
+        editor.putString("active_vehicle", activeVehicleId).apply()
+        applyVehicleHeader()
+    }
+
+    private fun newVehicleId(): String = "v" + System.currentTimeMillis()
+
+    private fun applyVehicleHeader() {
+        val vehicle = loadVehicles().firstOrNull { it.id == (activeVehicleId ?: blePrefs.getString("active_vehicle", null)) } ?: return
+        headerText = vehicle.headerText.take(18).ifBlank { DEFAULT_HEADER_TEXT }
+        headerStyle = if (vehicle.headerStyle == DEFAULT_HEADER_STYLE || headerIllustrations.any { it.id == vehicle.headerStyle })
+            vehicle.headerStyle else DEFAULT_HEADER_STYLE
+    }
+
+    private fun saveActiveVehicleHeader() {
+        val list = loadVehicles()
+        val vehicle = list.firstOrNull { it.id == activeVehicleId } ?: return
+        vehicle.headerText = headerText
+        vehicle.headerStyle = headerStyle
+        saveVehicles(list)
+    }
+
+    private fun createVehicle(name: String): Vehiculo {
+        val list = loadVehicles()
+        val vehicle = Vehiculo(newVehicleId(), name, name.take(18), DEFAULT_HEADER_STYLE)
+        list.add(vehicle)
+        saveVehicles(list)
+        return vehicle
+    }
+
+    private fun renameVehicle(vehicleId: String, newName: String) {
+        val list = loadVehicles()
+        val vehicle = list.firstOrNull { it.id == vehicleId } ?: return
+        // Si la cabecera mostraba el nombre del vehículo, se actualiza con él.
+        if (vehicle.headerText == vehicle.nombre.take(18)) vehicle.headerText = newName.take(18)
+        vehicle.nombre = newName
+        saveVehicles(list)
+        if (vehicleId == activeVehicleId) { applyVehicleHeader(); updateHeaderDisplay() }
+        updateConnectionStatus()
+        showSettingsOverlay("Conexión")
+    }
+
+    private fun confirmDeleteVehicle(vehicle: Vehiculo) {
+        val addresses = vehicleAddresses(vehicle.id)
+        val detail = if (addresses.isEmpty()) "" else " y sus ${addresses.size} módulo(s) guardado(s)"
+        AlertDialog.Builder(this)
+            .setTitle("Eliminar vehículo")
+            .setMessage("Se eliminará «${vehicle.nombre}»$detail. Los módulos se pueden volver a añadir con «Buscar módulos LTR».")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ ->
+                addresses.forEach { removeSavedDevice(it) }
+                val list = loadVehicles().filter { it.id != vehicle.id }
+                saveVehicles(list)
+                if (vehicle.id == activeVehicleId) list.firstOrNull()?.let { setActiveVehicle(it.id, auto = false, force = true) }
+                shortToast("${vehicle.nombre} eliminado")
+                showSettingsOverlay("Conexión")
+            }.show()
+    }
+
+    // Cambia el vehículo activo: sus módulos pasan a la pantalla y los del anterior quedan en pausa.
+    private fun setActiveVehicle(vehicleId: String, auto: Boolean, force: Boolean = false) {
+        if (vehicleId == activeVehicleId && !force) return
+        val vehicle = loadVehicles().firstOrNull { it.id == vehicleId } ?: return
+        val before = connectedModules()
+        before.forEach { resetModuleData(it) }
+        activeVehicleId = vehicleId
+        blePrefs.edit().putString("active_vehicle", vehicleId).apply()
+        applyVehicleHeader()
+        updateHeaderDisplay()
+        val after = connectedModules()
+        before.filter { it !in after }.forEach { onModuleLost(it) }
+        after.forEach { module ->
+            linkFor(module)?.let { link ->
+                sendToLink(link, "GET")
+                sendToLink(link, "GET_CONFIG")
+                sendToLink(link, "LIGHTCFG_GET")
+            }
+            onModuleDetected(module)
+        }
+        if (loadVehicles().size > 1 && ::pageNameFlash.isInitialized) showFlashLabel(vehicle.nombre, null, 1600L, 17f)
+        if (!auto) logError("VEHÍCULO", "Vehículo activo cambiado a mano", vehicle.nombre)
+        updateConnectionStatus()
+    }
+
+    private fun resetModuleData(module: LtrModulo) {
+        when (module) {
+            LtrModulo.NAV -> { resetTelemetryDisplay(); resetCourtesyLightsDisplay() }
+            LtrModulo.CTRL -> resetControlData()
+            else -> Unit
+        }
+    }
+
+    // Sin módulos del vehículo activo: si otro vehículo está cerca, pasa a ser el activo.
+    private fun checkVehicleAfterLoss() {
+        if (activeVehicleHasReadyLink()) return
+        if (SystemClock.elapsedRealtime() < vehicleSwitchGraceUntil) return
+        val other = links.values.firstOrNull { it.ready && it.module != null && !isActiveLink(it) } ?: return
+        vehicleIdOf(other.address)?.let { setActiveVehicle(it, auto = true) }
+    }
+
+    private val vehicleGraceRunnable = Runnable {
+        vehicleSwitchGraceUntil = 0L
+        checkVehicleAfterLoss()
+        updateConnectionStatus()
+    }
+
+    private fun parkedVehicles(): List<Vehiculo> {
+        val ids = links.values.filter { it.ready && it.module != null && !isActiveLink(it) }
+            .mapNotNull { vehicleIdOf(it.address) }.distinct()
+        return loadVehicles().filter { it.id in ids }
+    }
+
+    private fun updateVehicleNotice() {
+        if (!::vehicleNoticeView.isInitialized) return
+        val other = parkedVehicles().firstOrNull()
+        if (other == null || !activeVehicleHasReadyLink()) {
+            vehicleNoticeView.visibility = View.GONE
+            return
+        }
+        vehicleNoticeView.text = "También cerca: ${other.nombre}\nCambiar ›"
+        vehicleNoticeView.tag = other.id
+        vehicleNoticeView.visibility = View.VISIBLE
+    }
+
+    private fun askVehicleName(title: String, initial: String, onOk: (String) -> Unit) {
+        val edit = EditText(this).apply {
+            setText(initial)
+            setSelection(text.length)
+            hint = "Ej.: Hilux, Patrol, coche de casa"
+            filters = arrayOf(InputFilter.LengthFilter(18))
+            isSingleLine = true
+        }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(edit) }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar") { _, _ ->
+                val name = edit.text.toString().trim().take(18)
+                if (name.isBlank()) shortToast("Escribe un nombre para el vehículo") else onOk(name)
+            }.show()
+    }
+
+    // Lista de vehículos para elegir (y «+ Nuevo vehículo»). excludeId deja fuera el vehículo actual al mover.
+    private fun showVehicleChooser(title: String, type: LtrModulo?, excludeId: String?, onPick: (String) -> Unit) {
+        val vehicles = loadVehicles().filter { it.id != excludeId }
+        val labels = vehicles.map { v ->
+            val has = type != null && vehicleAddresses(v.id).any { savedModuleType(it) == type }
+            v.nombre + if (has) "  (ya tiene ${type?.nombreCorto})" else ""
+        } + "+ Nuevo vehículo"
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < vehicles.size) onPick(vehicles[which].id)
+                else askVehicleName("Nuevo vehículo", "") { name -> onPick(createVehicle(name).id) }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // Un módulo de cada tipo por vehículo: si ya hay uno, se pregunta si se reemplaza.
+    private fun confirmOnePerType(vehicleId: String, address: String, type: LtrModulo?, onOk: () -> Unit) {
+        val clash = if (type == null) null else vehicleAddresses(vehicleId).firstOrNull { it != address && savedModuleType(it) == type }
+        if (clash == null || type == null) { onOk(); return }
+        val vehicleName = loadVehicles().firstOrNull { it.id == vehicleId }?.nombre ?: "Este vehículo"
+        AlertDialog.Builder(this)
+            .setTitle("Ya hay un ${type.pestana}")
+            .setMessage("$vehicleName ya tiene un ${type.pestana} (${moduleCode(clash)}). ¿Reemplazarlo por el ${moduleCode(address)}?")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Reemplazar") { _, _ ->
+                removeSavedDevice(clash)
+                onOk()
+            }.show()
+    }
+
+    private fun saveIntoVehicle(device: BluetoothDevice, vehicleId: String, type: LtrModulo?) {
+        confirmOnePerType(vehicleId, device.address, type) { saveAndConnect(device, vehicleId) }
+    }
+
+    private fun moveModuleToOtherVehicle(address: String) {
+        val type = savedModuleType(address)
+        showVehicleChooser("¿A qué vehículo pasa el ${type?.pestana ?: "módulo"} ${moduleCode(address)}?", type, vehicleIdOf(address)) { vehicleId ->
+            confirmOnePerType(vehicleId, address, type) {
+                blePrefs.edit().putString("device_vehicle_$address", vehicleId).apply()
+                // Se reconecta para que entre con las reglas de su nuevo vehículo.
+                links[address]?.let { link ->
+                    if (link.gatt != null) {
+                        try { link.gatt?.disconnect() } catch (_: Exception) {}
+                        dropLink(link)
+                        connectAddress(address)
+                    }
+                }
+                updateConnectionStatus()
+                showSettingsOverlay("Conexión")
+            }
         }
     }
 
@@ -4000,11 +4310,29 @@ class MainActivity : Activity() {
         }
     }
 
-    // Guarda un módulo encontrado en la búsqueda y lo conecta (sin desconectar los demás).
+    // v1.8.0: antes de guardar un módulo nuevo se elige su vehículo.
     @Suppress("MissingPermission")
-    private fun connectToDevice(device: BluetoothDevice, makePrimary: Boolean = true) {
+    private fun connectToDevice(device: BluetoothDevice) {
         val name = try { device.name ?: discoveredDevices[device.address]?.second ?: "Módulo LTR" }
             catch (_: SecurityException) { discoveredDevices[device.address]?.second ?: "Módulo LTR" }
+        val type = moduleTypeFromName(name)
+        val vehicles = loadVehicles()
+        val only = vehicles.singleOrNull()
+        if (only != null && (type == null || vehicleAddresses(only.id).none { savedModuleType(it) == type })) {
+            saveIntoVehicle(device, only.id, type)
+            return
+        }
+        showVehicleChooser("¿De qué vehículo es el ${type?.pestana ?: name} ${moduleCode(device.address)}?", type, null) { vehicleId ->
+            saveIntoVehicle(device, vehicleId, type)
+        }
+    }
+
+    // Guarda un módulo encontrado en la búsqueda y lo conecta (sin desconectar los demás).
+    @Suppress("MissingPermission")
+    private fun saveAndConnect(device: BluetoothDevice, vehicleId: String) {
+        val name = try { device.name ?: discoveredDevices[device.address]?.second ?: "Módulo LTR" }
+            catch (_: SecurityException) { discoveredDevices[device.address]?.second ?: "Módulo LTR" }
+        blePrefs.edit().putString("device_vehicle_${device.address}", vehicleId).apply()
         saveKnownDevice(device.address, name, setPrimary = false)
         stopScanIfNeeded()
         links[device.address]?.manualDisconnect = false
@@ -4073,10 +4401,12 @@ class MainActivity : Activity() {
 
     // Cierra el enlace y, si ya estaba identificado, retira su pestaña y su página.
     private fun dropLink(link: BleLink) {
-        val lost = link.module.takeIf { link.ready }
+        val wasActive = isActiveLink(link)
+        val lost = link.module.takeIf { link.ready && wasActive }
         closeLinkGatt(link)
         link.module = null
         if (lost != null) onModuleLost(lost)
+        checkVehicleAfterLoss()
     }
 
     private fun onConnectTimeout(link: BleLink) {
@@ -4146,6 +4476,7 @@ class MainActivity : Activity() {
 
     private fun linkStateText(link: BleLink?): Pair<String, Int> = when {
         link == null || (link.gatt == null && link.manualDisconnect) -> "Desconectado" to GRIS
+        link.ready && !isActiveLink(link) -> "Cerca · en pausa (otro vehículo activo)" to DEV_ORANGE
         link.ready -> "Conectado" to GREEN
         link.connected -> "Conectando…" to BLUE
         link.waitingAuto -> "En espera · se conectará al encenderse" to DEV_ORANGE
@@ -4157,13 +4488,16 @@ class MainActivity : Activity() {
         val modules = connectedModules()
         val connecting = links.values.any { it.gatt != null && !it.ready && !it.waitingAuto }
         val waiting = links.values.any { it.waitingAuto }
+        val vehicleName = activeVehicle()?.nombre?.takeIf { loadVehicles().size > 1 }
         val text = when {
+            modules.isNotEmpty() && vehicleName != null -> "● $vehicleName\n" + moduleOrder().filter { it in modules }.joinToString(" · ") { it.nombreCorto }
             modules.isNotEmpty() -> "● " + moduleOrder().filter { it in modules }.joinToString(" · ") { it.nombreCorto }
             connecting -> "● Conectando..."
             waiting -> "● Esperando módulos"
             else -> "● Sin conexión"
         }
         if (::statusView.isInitialized) setStatus(text, modules.isNotEmpty())
+        updateVehicleNotice()
         if (::deviceList.isInitialized && menuExpanded && selectedSettingsPage == "Conexión") refreshDeviceLists()
     }
 
@@ -4428,6 +4762,9 @@ class MainActivity : Activity() {
             runOnUiThread { linkForGatt(gatt)?.let { applyModuleIdentification(it, raw) } }
             return
         }
+        // v1.8.0: un módulo de otro vehículo queda en pausa; sus datos no se mezclan con los del activo.
+        val source = linkForGatt(gatt)
+        if (source != null && !isActiveLink(source)) return
         when (uuid) {
             stateUuid -> {
                 when {
@@ -4472,6 +4809,14 @@ class MainActivity : Activity() {
         val alreadyConnected = moduleConnected(module)
         link.module = module
         blePrefs.edit().putString("device_module_${link.address}", module.name).apply()
+        // v1.8.0: el primer módulo que aparece define con qué vehículo se está.
+        val vehicleId = vehicleIdOf(link.address)
+        if (vehicleId != null && vehicleId != activeVehicleId) {
+            val inGrace = SystemClock.elapsedRealtime() < vehicleSwitchGraceUntil
+            if (!activeVehicleHasReadyLink() && !inGrace) setActiveVehicle(vehicleId, auto = true)
+            else updateConnectionStatus()
+            return
+        }
         if (module == LtrModulo.NAV) {
             magDiagnosticMtu = link.mtu
             magDiagnosticMtuOk = link.mtu >= 80

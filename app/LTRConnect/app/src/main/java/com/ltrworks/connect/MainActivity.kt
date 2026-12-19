@@ -37,6 +37,12 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import android.os.Handler
 import android.view.Gravity
+import android.view.MotionEvent
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.ViewGroup
 import android.view.View
 import android.widget.Button
@@ -203,6 +209,11 @@ class MainActivity : Activity() {
     private var pendingScanTarget: String? = null
     private var pendingSavedConnectAddress: String? = null
     private var scanPurpose = "MANUAL"
+    // v1.7.3: botones de Conexión que muestran lo que está pasando (buscando / conectando).
+    private var scanButton: Button? = null
+    private var connectAllButton: Button? = null
+    private var scanEndsAt = 0L
+    private var connectAllQueued = 0
     private var scanTargetAddress: String? = null
     private var reconnectDeadline = 0L
     private var scanDeadlineElapsed = 0L
@@ -1160,6 +1171,7 @@ class MainActivity : Activity() {
     }
 
     private fun connectSavedDevice(address: String) {
+        if (bluetoothAdapter?.isEnabled != true) { shortToast("Bluetooth apagado: actívalo para conectar"); return }
         links[address]?.manualDisconnect = false
         connectAddress(address)
     }
@@ -1412,15 +1424,117 @@ class MainActivity : Activity() {
         }, marginParams(2))
     }
 
-    private fun addSettingButton(parent: LinearLayout, text: String, onClick: () -> Unit) {
-        parent.addView(Button(this).apply {
+    private fun addSettingButton(parent: LinearLayout, text: String, onClick: () -> Unit): Button {
+        val button = Button(this).apply {
             this.text = text
             textSize = menuText(11f)
             isAllCaps = false
             setTextColor(WHITE)
-            background = rounded(BLACK, STROKE, 1)
+            background = pressableBackground()
+            addPressEffect(this)
             setOnClickListener { controlFeedback(this); onClick() }
-        }, marginParams(4))
+        }
+        parent.addView(button, marginParams(4))
+        return button
+    }
+
+    // v1.7.3: fondo con respuesta al tocar: onda azul y borde azul mientras se pulsa.
+    private fun pressableBackground(fill: Int = BLACK, stroke: Int = STROKE, strokeDp: Int = 1): Drawable {
+        val states = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), rounded(fill, BLUE, 2))
+            addState(intArrayOf(-android.R.attr.state_enabled), rounded(fill, BLUE, 1))
+            addState(intArrayOf(), rounded(fill, stroke, strokeDp))
+        }
+        val ripple = (BLUE and 0x00FFFFFF) or 0x55000000
+        return RippleDrawable(android.content.res.ColorStateList.valueOf(ripple), states, rounded(Color.WHITE, Color.WHITE, 0))
+    }
+
+    // v1.7.3: el botón se hunde un poco al tocarlo y vuelve al soltarlo. No consume el toque.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun addPressEffect(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+            }
+            false
+        }
+    }
+
+    // v1.7.3: mientras dura una búsqueda o conexión el botón queda desactivado y parpadea suave.
+    private fun setButtonBusy(button: Button, busy: Boolean) {
+        button.isEnabled = !busy
+        val running = button.tag as? ObjectAnimator
+        if (busy && running == null) {
+            button.tag = ObjectAnimator.ofFloat(button, View.ALPHA, 1f, 0.45f).apply {
+                duration = 600
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        } else if (!busy && running != null) {
+            running.cancel()
+            button.tag = null
+            button.alpha = 1f
+        }
+    }
+
+    // Parpadeo suave de un texto; se detiene solo cuando la vista sale de la pantalla.
+    private fun pulse(view: View) {
+        val animator = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.4f).apply {
+            duration = 600
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { if (!animator.isStarted) animator.start() }
+            override fun onViewDetachedFromWindow(v: View) { animator.cancel() }
+        })
+        if (view.isAttachedToWindow) animator.start()
+    }
+
+    private fun shortToast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    private fun clearConnectionButtons() {
+        listOfNotNull(scanButton, connectAllButton).forEach { setButtonBusy(it, false) }
+        scanButton = null
+        connectAllButton = null
+        reconnectHandler.removeCallbacks(scanTickRunnable)
+    }
+
+    private val scanTickRunnable: Runnable = object : Runnable {
+        override fun run() {
+            updateConnectionButtons()
+            if (scanning && scanButton != null) reconnectHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    private fun updateConnectionButtons() {
+        scanButton?.let { button ->
+            if (scanning) {
+                val left = ((scanEndsAt - SystemClock.elapsedRealtime()) / 1000L).coerceAtLeast(0L)
+                button.text = "Buscando módulos LTR… $left s"
+                setButtonBusy(button, true)
+                reconnectHandler.removeCallbacks(scanTickRunnable)
+                reconnectHandler.postDelayed(scanTickRunnable, 1000L)
+            } else {
+                button.text = "Buscar módulos LTR"
+                setButtonBusy(button, false)
+                reconnectHandler.removeCallbacks(scanTickRunnable)
+            }
+        }
+        connectAllButton?.let { button ->
+            val saved = savedDeviceAddresses()
+            val connecting = saved.any { address -> links[address]?.let { it.gatt != null && !it.ready && !it.waitingAuto } == true }
+            if (connectAllQueued > 0 || connecting) {
+                val ready = saved.count { links[it]?.ready == true }
+                button.text = "Conectando… ($ready de ${saved.size})"
+                setButtonBusy(button, true)
+            } else {
+                button.text = "Conectar todos los guardados"
+                setButtonBusy(button, false)
+            }
+        }
     }
 
     private fun addSettingSwitch(parent: LinearLayout, label: String, checked: Boolean, onChange: (Boolean) -> Unit): Switch {
@@ -1490,6 +1604,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildSettingsPage(page: String) {
+        clearConnectionButtons()
         settingsContent.removeAllViews()
         addSettingText(settingsContent, page, 17f, BLUE, true)
         when (page) {
@@ -1529,11 +1644,15 @@ class MainActivity : Activity() {
             scanTimeoutSeconds = seconds
             settingsPrefs.edit().putInt("scan_timeout_seconds", seconds).apply()
         }
-        addSettingButton(settingsContent, "Buscar módulos LTR") { checkPermissionsAndScan("MANUAL", null) }
+        scanButton = addSettingButton(settingsContent, "Buscar módulos LTR") { checkPermissionsAndScan("MANUAL", null) }
         if (savedDeviceAddresses().isNotEmpty()) {
-            addSettingButton(settingsContent, "Conectar todos los guardados") { connectAllSaved() }
+            connectAllButton = addSettingButton(settingsContent, "Conectar todos los guardados") { connectAllSaved() }
         }
-        if (links.values.any { it.gatt != null }) addSettingButton(settingsContent, "Desconectar todos") { disconnect(); showSettingsOverlay("Conexión") }
+        if (links.values.any { it.gatt != null }) addSettingButton(settingsContent, "Desconectar todos") {
+            disconnect()
+            shortToast("Módulos desconectados")
+            showSettingsOverlay("Conexión")
+        }
         addSettingText(settingsContent, "Módulos guardados", 10f, GRIS, true)
         deviceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         settingsContent.addView(deviceList, marginParams())
@@ -1560,12 +1679,22 @@ class MainActivity : Activity() {
             addSettingText(card, type ?: name, 11f, WHITE, true)
             addSettingText(card, if (type != null) "$name · $address" else address, 8f, GRIS)
             addSettingText(card, "● $stateText", 9f, stateColor, true)
+            // v1.7.3: mientras conecta, el estado parpadea para que se vea que está trabajando.
+            if (link != null && link.gatt != null && !link.ready && !link.waitingAuto) pulse(card.getChildAt(card.childCount - 1))
             if (link?.gatt != null) {
-                addSettingButton(card, "Desconectar") { disconnectLink(link); showSettingsOverlay("Conexión") }
+                addSettingButton(card, "Desconectar") {
+                    disconnectLink(link)
+                    shortToast("${type ?: name} desconectado")
+                    showSettingsOverlay("Conexión")
+                }
             } else {
                 addSettingButton(card, "Conectar") { connectSavedDevice(address) }
             }
-            addSettingButton(card, "Eliminar") { removeSavedDevice(address); showSettingsOverlay("Conexión") }
+            addSettingButton(card, "Eliminar") {
+                removeSavedDevice(address)
+                shortToast("${type ?: name} eliminado de la lista")
+                showSettingsOverlay("Conexión")
+            }
             deviceList.addView(card, marginParams(5))
         }
         val newItems = discoveredDevices.filterKeys { it !in saved }
@@ -1585,7 +1714,9 @@ class MainActivity : Activity() {
             }
         } else if (scanning) {
             addSettingText(deviceList, "Escaneando anuncios del servicio LTR…", 9f, GRIS)
+            pulse(deviceList.getChildAt(deviceList.childCount - 1))
         }
+        updateConnectionButtons()
     }
 
     private fun buildAppearanceSettings() {
@@ -3786,6 +3917,7 @@ class MainActivity : Activity() {
         if (adapter == null || !adapter.isEnabled) {
             setStatus("● Bluetooth apagado")
             logError("BLE", "Bluetooth apagado o no disponible", "ADAPTER_DISABLED")
+            if (purpose == "MANUAL") shortToast("Bluetooth apagado: actívalo para buscar módulos")
             return
         }
         val scanner = adapter.bluetoothLeScanner ?: run {
@@ -3798,6 +3930,7 @@ class MainActivity : Activity() {
         discoveredDevices.clear()
         if (::deviceList.isInitialized) refreshDeviceLists()
         scanning = true
+        scanEndsAt = SystemClock.elapsedRealtime() + scanTimeoutSeconds * 1000L
         setStatus("● Buscando módulos LTR...", anyLinkReady())
         val filter = ScanFilter.Builder().setServiceUuid(android.os.ParcelUuid(serviceUuid)).build()
         try {
@@ -3819,12 +3952,19 @@ class MainActivity : Activity() {
         }
         reconnectHandler.removeCallbacks(scanTimeoutRunnable)
         reconnectHandler.postDelayed(scanTimeoutRunnable, scanTimeoutSeconds * 1000L)
+        updateConnectionButtons()
     }
 
     private val scanTimeoutRunnable = Runnable {
+        val wasScanning = scanning
         if (scanning) stopScanIfNeeded()
         updateConnectionStatus()
         if (::deviceList.isInitialized) refreshDeviceLists()
+        if (wasScanning && scanPurpose == "MANUAL") {
+            val found = discoveredDevices.keys.count { it !in savedDeviceAddresses() }
+            shortToast(if (found == 0) "Búsqueda terminada: no se encontraron módulos nuevos"
+                else "Búsqueda terminada: $found módulo(s) nuevo(s)")
+        }
     }
 
     // v1.7.1: la búsqueda solo lista módulos. Los guardados se conectan solos (conexión en espera).
@@ -3965,11 +4105,23 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLE_PERMISSIONS)
             return
         }
-        // Escalonado: varias conexiones a la vez saturan algunos teléfonos.
-        savedDeviceAddresses().forEachIndexed { index, address ->
-            links.getOrPut(address) { BleLink(address) }.manualDisconnect = false
-            reconnectHandler.postDelayed({ connectAddress(address) }, index * 700L)
+        if (bluetoothAdapter?.isEnabled != true) { shortToast("Bluetooth apagado: actívalo para conectar"); return }
+        val saved = savedDeviceAddresses()
+        if (saved.isNotEmpty() && saved.all { links[it]?.ready == true }) {
+            shortToast("Todos los módulos guardados ya están conectados")
+            return
         }
+        // Escalonado: varias conexiones a la vez saturan algunos teléfonos.
+        saved.filter { links[it]?.ready != true }.forEachIndexed { index, address ->
+            links.getOrPut(address) { BleLink(address) }.manualDisconnect = false
+            connectAllQueued++
+            reconnectHandler.postDelayed({
+                connectAllQueued = (connectAllQueued - 1).coerceAtLeast(0)
+                connectAddress(address)
+                updateConnectionButtons()
+            }, index * 700L)
+        }
+        updateConnectionButtons()
     }
 
     @Suppress("MissingPermission")

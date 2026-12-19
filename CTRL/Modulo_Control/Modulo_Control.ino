@@ -1,6 +1,12 @@
 // =====================================================================
 //  MÓDULO CONTROL (CTRL) - LTR Works
-//  Versión: v0.1.0 DS18B20
+//  Versión: v0.1.1 DS18B20
+//
+//  Cambios v0.1.1 (base v0.1.0):
+//    - Nombre BLE único por placa: "Módulo Control XXXX", con XXXX = 4 últimos
+//      dígitos hexadecimales de la MAC Bluetooth (dos módulos iguales se distinguen).
+//    - Potencia de emisión BLE al máximo (+20 dBm, ESP_PWR_LVL_P20): la antena
+//      pequeña de la C3 Zero reconectaba lento (probado por Lautaro: mejora).
 //  Placa:   ESP32-C3 Zero (Waveshare) - Arduino IDE, core esp32 3.3.x
 //
 //  Primera versión de prueba del módulo de control de motor (nodo 3 del
@@ -26,11 +32,12 @@
 #include <Preferences.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
+#include <esp_mac.h>
 
 // ---------- Versión ----------
-#define FW_VERSION      "0.1.0"
+#define FW_VERSION      "0.1.1"
 #define MODULE_ID       "MODULE,LTR_CTRL_V1"
-#define BLE_NOMBRE      "Módulo Control"
+#define BLE_NOMBRE      "Módulo Control"   // + " XXXX" (4 últimos dígitos de la MAC BT), v0.1.1
 
 // ---------- Pines (ESP32-C3 Zero) ----------
 // GPIO0-4 (ADC1) quedan libres para sensores analógicos futuros (presiones, NTC).
@@ -91,6 +98,7 @@ BLECharacteristic *pCharData = nullptr;
 BLECharacteristic *pCharControl = nullptr;
 BLECharacteristic *pCharState = nullptr;
 volatile bool deviceConnected = false;
+char nombreBle[32] = BLE_NOMBRE;   // v0.1.1: se completa con el sufijo de la MAC al iniciar BLE
 volatile bool bleConexionNueva = false;
 
 // Cola de órdenes: el callback BLE solo copia, la lógica va en loop().
@@ -314,7 +322,7 @@ void ordenAlarma(char *args) {
 
 void imprimirInfo() {
   Serial.println("----- Módulo Control -----");
-  Serial.printf("Firmware v%s · BLE %s\n", FW_VERSION, deviceConnected ? "conectado" : "sin conexión");
+  Serial.printf("Firmware v%s · BLE \"%s\" %s\n", FW_VERSION, nombreBle, deviceConnected ? "conectado" : "sin conexión");
   Serial.printf("T1 DS18B20: %s · %s\n", t1Encontrado ? "encontrado" : "NO encontrado",
     t1.valido ? String(t1.valor, 1).c_str() : "---");
   Serial.printf("Alarma T1: %s · umbral %.1f °C · histéresis %.1f °C · %s\n",
@@ -398,7 +406,12 @@ class ControlCallbacks : public BLECharacteristicCallbacks {
 
 void iniciarBLE() {
   BLEDevice::setMTU(185);
-  BLEDevice::init(BLE_NOMBRE);
+  // v0.1.1: nombre único con los 4 últimos dígitos de la MAC Bluetooth.
+  uint8_t macBle[6] = {0};
+  esp_read_mac(macBle, ESP_MAC_BT);
+  snprintf(nombreBle, sizeof(nombreBle), "%s %02X%02X", BLE_NOMBRE, macBle[4], macBle[5]);
+  BLEDevice::init(nombreBle);
+  BLEDevice::setPower(ESP_PWR_LVL_P20); // v0.1.1: máxima potencia (por defecto la C3 emite a +9 dBm)
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
 
@@ -424,7 +437,7 @@ void iniciarBLE() {
   pAdvertising->setScanResponse(true);
   pAdvertising->setMinPreferred(0x06);
   BLEDevice::startAdvertising();
-  Serial.printf("BLE listo -> Nombre: %s\n", BLE_NOMBRE);
+  Serial.printf("BLE listo -> Nombre: %s\n", nombreBle);
 }
 
 // ---------- Setup / Loop ----------

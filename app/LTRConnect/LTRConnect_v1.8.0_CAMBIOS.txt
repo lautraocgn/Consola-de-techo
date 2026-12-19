@@ -1,0 +1,24 @@
+LTR CONNECT v1.8.0 (base v1.7.3). Vehículos: la app sabe con qué coche estás.
+Estado: compilado en la nube (clienteDebug y desarrolloDebug OK). No probado en el móvil.
+Firmwares recomendados: NAV v1.0.0 y CTRL v0.1.1 (nombre BLE con código). Con firmwares anteriores funciona igual.
+Sin cambios de protocolo BLE ni CAN.
+
+1. Vehículos. Cada módulo guardado pertenece a un vehículo. En Conexión, «Mis vehículos y sus módulos»
+   muestra cada vehículo con sus módulos: «Usar este vehículo», «Renombrar», «Eliminar vehículo» y
+   «+ Añadir vehículo». Cada vehículo tiene su propia cabecera (imagen y texto); la página Cabecera
+   edita la del vehículo activo.
+2. Al actualizar, lo ya guardado pasa solo a «Mi vehículo» con la cabecera que había. No hay que configurar nada.
+3. Al guardar un módulo nuevo se elige su vehículo (o «+ Nuevo vehículo»). Si solo hay un vehículo y no
+   tiene ya un módulo de ese tipo, no pregunta.
+4. Vehículo activo automático: el primer módulo que aparece define con qué vehículo estás. Cambia la
+   cabecera, el estado muestra el nombre del vehículo y aparece su nombre en grande un momento.
+   Solo se usan los módulos de ese vehículo: los de otro vehículo quedan «en pausa» (conectados, pero sus
+   datos no se muestran y no reciben órdenes). Así nunca se mezclan datos de dos coches.
+5. Dos vehículos cerca al abrir la app: 8 s de margen para que gane el último usado. Debajo del estado
+   aparece «También cerca: <vehículo> · Cambiar ›»; al tocarlo se cambia de vehículo.
+6. Al alejarse del vehículo activo (se pierden todos sus módulos), si otro vehículo está cerca pasa a ser el activo.
+7. Un módulo de cada tipo por vehículo: si se añade o se mueve un segundo módulo del mismo tipo, la app
+   pregunta «¿Reemplazarlo?».
+8. Cada módulo se ve como «Control · Hilux» con su código debajo (4 últimos dígitos de la MAC, el mismo
+   que lleva en el nombre BLE desde NAV v1.0.0 / CTRL v0.1.1). Botón «Mover a otro vehículo».
+9. versionCode 33, versionName 1.8.0.

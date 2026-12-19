@@ -1,0 +1,16 @@
+LTR CONNECT v1.7.3 (base v1.7.2). Respuesta visual de los botones.
+Estado: compilado en la nube (clienteDebug y desarrolloDebug OK). No probado en el móvil.
+Sin cambios de protocolo BLE ni de firmware.
+
+1. Todos los botones de las páginas de ajustes responden al tocarlos: onda azul, borde azul
+   mientras se mantiene pulsado y el botón se hunde un poco. Se mantiene la vibración si está activada.
+2. «Buscar módulos LTR»: mientras busca muestra «Buscando módulos LTR… N s» con la cuenta atrás,
+   queda desactivado y parpadea suave. Al terminar avisa «Búsqueda terminada: N módulo(s) nuevo(s)»
+   o «no se encontraron módulos nuevos». Con el Bluetooth apagado avisa en vez de no hacer nada.
+3. «Conectar todos los guardados»: mientras conecta muestra «Conectando… (X de N)», desactivado y
+   parpadeando. Si ya están todos conectados avisa «Todos los módulos guardados ya están conectados».
+4. «Desconectar todos»: aviso «Módulos desconectados».
+5. Tarjeta de cada módulo: el estado «Conectando…» parpadea mientras conecta; «Desconectar» y
+   «Eliminar» muestran un aviso corto. «Conectar» con el Bluetooth apagado avisa.
+6. «Escaneando anuncios del servicio LTR…» parpadea mientras dura la búsqueda.
+7. versionCode 32, versionName 1.7.3.

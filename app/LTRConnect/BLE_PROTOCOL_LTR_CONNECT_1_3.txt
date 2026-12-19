@@ -93,6 +93,12 @@ ADICIÓN v1.7.0 — IDENTIFICACIÓN DE MÓDULOS
     MODULE,LTR_SEC_V1       Módulo Seguridad    (reservado)
   Todos usan el mismo servicio y las tres características DATA, CONTROL y STATE (la app exige las tres).
 
+ADICIÓN v1.8.0 — NOMBRE BLE CON CÓDIGO (NAV v1.0.0, CTRL v0.1.1)
+  El nombre anunciado lleva al final los 4 últimos dígitos hexadecimales de la MAC Bluetooth:
+    «Módulo Navegación 3A7F», «Módulo Control 91C2».
+  Sirve para distinguir dos módulos iguales (cliente con dos vehículos). La app no depende del nombre:
+  identifica el tipo por MODULE,... y guarda cada módulo por su MAC, asociado a un vehículo.
+
 ADICIÓN v1.7.0 — MÓDULO CONTROL, firmware CTRL v0.1.0 (ESP32-C3, DS18B20 "T1")
   DATA, cada segundo:
     CTRL,T1,<°C con 1 decimal | --->,<estado>     estado 0 normal · 1 alarma · 2 sensor averiado

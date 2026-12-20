@@ -1,6 +1,14 @@
 // =====================================================================
 //  MÓDULO CONTROL (CTRL) - LTR Works
-//  Versión: v0.1.1 DS18B20
+//  Versión: v0.1.2 ZUMBADOR
+//
+//  Cambios v0.1.2 (base v0.1.1):
+//    - Zumbador pasivo (piezo) en GPIO4 a través de un transistor NPN, a 5 V.
+//      Bip al arrancar; "bip-bip-bip" al saltar la alarma y cada 3 s mientras
+//      siga activa; pitido largo y grave al volver a la normalidad.
+//    - Órdenes (monitor serie y BLE): BUZZ_TEST (barrido 2000-5000 Hz),
+//      BUZZ_FREQ,<Hz> (frecuencia, se guarda) y CTRL_SOUND,<0|1> (sonido, se guarda).
+//      Respuestas CFG,CTRL_BUZZ,<Hz> y CFG,CTRL_SOUND,<0|1> (también tras GET/GET_CONFIG).
 //
 //  Cambios v0.1.1 (base v0.1.0):
 //    - Nombre BLE único por placa: "Módulo Control XXXX", con XXXX = 4 últimos
@@ -35,7 +43,7 @@
 #include <esp_mac.h>
 
 // ---------- Versión ----------
-#define FW_VERSION      "0.1.1"
+#define FW_VERSION      "0.1.2"
 #define MODULE_ID       "MODULE,LTR_CTRL_V1"
 #define BLE_NOMBRE      "Módulo Control"   // + " XXXX" (4 últimos dígitos de la MAC BT), v0.1.1
 
@@ -46,6 +54,7 @@ const uint8_t PIN_DS18B20 = 5;   // Datos DS18B20, con resistencia de 4,7 kΩ a 
 const uint8_t PIN_LED_RGB = 10;  // LED WS2812 integrado en la placa
 const uint8_t PIN_CAN_TX  = 6;   // Reservado (sin usar en v0.1.0)
 const uint8_t PIN_CAN_RX  = 7;   // Reservado (sin usar en v0.1.0)
+const uint8_t PIN_ZUMBADOR = 4;  // v0.1.2: zumbador pasivo (piezo) a través de un transistor NPN
 
 // ---------- LED de estado ----------
 // Si en tu placa el rojo y el verde salen cambiados, pon esto a true.
@@ -63,6 +72,13 @@ const float ALARMA_UMBRAL_MIN       = -40.0f;
 const float ALARMA_UMBRAL_MAX       = 125.0f;
 const float ALARMA_UMBRAL_DEFECTO   = 30.0f;  // Bajo a propósito: se prueba calentando el sensor con la mano
 const float ALARMA_HISTERESIS       = 2.0f;   // Se desactiva al bajar de umbral - 2,0 °C
+
+// ---------- Zumbador (v0.1.2) ----------
+// Piezo pasivo a 5 V, activado con un NPN desde PIN_ZUMBADOR. El firmware genera el tono.
+const uint16_t ZUMBADOR_FREQ_DEFECTO = 3500;  // Hz; se ajusta con BUZZ_TEST / BUZZ_FREQ
+const uint16_t ZUMBADOR_FREQ_MIN     = 1000;
+const uint16_t ZUMBADOR_FREQ_MAX     = 6000;
+const uint32_t ALARMA_REPETIR_MS     = 3000;  // Mientras la alarma siga activa, repetir el aviso
 
 // ---------- BLE (mismo servicio que el Módulo Navegación) ----------
 #define SERVICE_UUID        "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
@@ -91,6 +107,19 @@ bool              t1Encontrado = false;
 uint32_t          ultimaPeticionMs = 0;
 
 Preferences preferencias;
+
+// ---------- Zumbador: secuenciador sin bloqueo ----------
+struct PasoSonido { uint16_t freq; uint16_t ms; };   // freq 0 = silencio
+const uint8_t SONIDO_MAX_PASOS = 32;
+PasoSonido sonidoPasos[SONIDO_MAX_PASOS];
+uint8_t  sonidoNumPasos = 0;
+uint8_t  sonidoPaso = 0;
+uint32_t sonidoInicioPaso = 0;
+bool     sonidoEnCurso = false;
+bool     sonidoImprimirFreq = false;   // BUZZ_TEST: mostrar cada frecuencia en el monitor serie
+bool     sonidoActivo = true;           // CTRL_SOUND (NVS "sonido")
+uint16_t zumbadorFreq = ZUMBADOR_FREQ_DEFECTO;  // BUZZ_FREQ (NVS "bzFreq")
+uint32_t ultimoAvisoAlarmaMs = 0;
 
 // ---------- BLE ----------
 BLEServer         *pServer = nullptr;
@@ -174,7 +203,10 @@ void cargarConfiguracion() {
   preferencias.begin("ctrl", true);
   t1.alarmaHabilitada = preferencias.getBool("t1AlEn", false);
   t1.umbral = preferencias.getFloat("t1AlUmb", ALARMA_UMBRAL_DEFECTO);
+  sonidoActivo = preferencias.getBool("sonido", true);
+  zumbadorFreq = preferencias.getUShort("bzFreq", ZUMBADOR_FREQ_DEFECTO);
   preferencias.end();
+  if (zumbadorFreq < ZUMBADOR_FREQ_MIN || zumbadorFreq > ZUMBADOR_FREQ_MAX) zumbadorFreq = ZUMBADOR_FREQ_DEFECTO;
   if (isnan(t1.umbral) || t1.umbral < ALARMA_UMBRAL_MIN || t1.umbral > ALARMA_UMBRAL_MAX) {
     t1.umbral = ALARMA_UMBRAL_DEFECTO;
   }
@@ -185,6 +217,86 @@ void guardarConfiguracionAlarma() {
   preferencias.putBool("t1AlEn", t1.alarmaHabilitada);
   preferencias.putFloat("t1AlUmb", t1.umbral);
   preferencias.end();
+}
+
+void guardarConfiguracionSonido() {
+  preferencias.begin("ctrl", false);
+  preferencias.putBool("sonido", sonidoActivo);
+  preferencias.putUShort("bzFreq", zumbadorFreq);
+  preferencias.end();
+}
+
+// ---------- Zumbador ----------
+void zumbadorTono(uint16_t freq) {
+  ledcWriteTone(PIN_ZUMBADOR, freq);   // 0 = apagado
+}
+
+void sonidoIniciar(const PasoSonido *pasos, uint8_t n, bool imprimir = false) {
+  if (n == 0) return;
+  if (n > SONIDO_MAX_PASOS) n = SONIDO_MAX_PASOS;
+  memcpy(sonidoPasos, pasos, n * sizeof(PasoSonido));
+  sonidoNumPasos = n;
+  sonidoPaso = 0;
+  sonidoImprimirFreq = imprimir;
+  sonidoEnCurso = true;
+  sonidoInicioPaso = millis();
+  zumbadorTono(sonidoPasos[0].freq);
+  if (imprimir && sonidoPasos[0].freq) Serial.printf("BUZZ> %u Hz\n", sonidoPasos[0].freq);
+}
+
+void sonidoActualizar() {
+  if (!sonidoEnCurso) return;
+  const uint32_t ahora = millis();
+  if (ahora - sonidoInicioPaso < sonidoPasos[sonidoPaso].ms) return;
+  sonidoPaso++;
+  if (sonidoPaso >= sonidoNumPasos) {
+    zumbadorTono(0);
+    sonidoEnCurso = false;
+    if (sonidoImprimirFreq) Serial.println("BUZZ> fin del barrido. Fija la mejor con BUZZ_FREQ,<Hz>");
+    return;
+  }
+  sonidoInicioPaso = ahora;
+  zumbadorTono(sonidoPasos[sonidoPaso].freq);
+  if (sonidoImprimirFreq && sonidoPasos[sonidoPaso].freq) Serial.printf("BUZZ> %u Hz\n", sonidoPasos[sonidoPaso].freq);
+}
+
+// Bip corto al arrancar: confirma que el zumbador funciona.
+void sonidoArranque() {
+  if (!sonidoActivo) return;
+  const PasoSonido p[] = { {zumbadorFreq, 80} };
+  sonidoIniciar(p, 1);
+}
+
+// Alarma: bip-bip-bip.
+void sonidoAlarma() {
+  if (!sonidoActivo) return;
+  const PasoSonido p[] = { {zumbadorFreq, 120}, {0, 100}, {zumbadorFreq, 120}, {0, 100}, {zumbadorFreq, 120} };
+  sonidoIniciar(p, 5);
+  ultimoAvisoAlarmaMs = millis();
+}
+
+// Vuelta a la normalidad: un pitido largo y más grave.
+void sonidoNormal() {
+  if (!sonidoActivo) return;
+  const PasoSonido p[] = { {(uint16_t)(zumbadorFreq * 7 / 10), 500} };
+  sonidoIniciar(p, 1);
+}
+
+// BUZZ_TEST: barrido de 2000 a 5000 Hz en pasos de 250 Hz (suena aunque el sonido esté desactivado).
+void sonidoBarrido() {
+  PasoSonido p[SONIDO_MAX_PASOS];
+  uint8_t n = 0;
+  for (uint16_t f = 2000; f <= 5000 && n + 1 < SONIDO_MAX_PASOS; f += 250) {
+    p[n++] = {f, 400};
+    p[n++] = {0, 250};
+  }
+  sonidoIniciar(p, n, true);
+}
+
+// Mientras la alarma siga activa, repetir el aviso cada ALARMA_REPETIR_MS.
+void gestionarAvisoAlarma() {
+  if (!t1.alarmaActiva || !sonidoActivo || sonidoEnCurso) return;
+  if (millis() - ultimoAvisoAlarmaMs >= ALARMA_REPETIR_MS) sonidoAlarma();
 }
 
 // ---------- Publicación BLE ----------
@@ -206,6 +318,10 @@ void publicarConfiguracion() {
   snprintf(linea, sizeof(linea), "CFG,CTRL_ALARM,T1,%u,%.1f", t1.alarmaHabilitada ? 1 : 0, t1.umbral);
   notificarEstado(linea);
   snprintf(linea, sizeof(linea), "CFG,CTRL_SENSOR,T1,%s", t1Encontrado ? "DS18B20" : "NONE");
+  notificarEstado(linea);
+  snprintf(linea, sizeof(linea), "CFG,CTRL_SOUND,%u", sonidoActivo ? 1 : 0);
+  notificarEstado(linea);
+  snprintf(linea, sizeof(linea), "CFG,CTRL_BUZZ,%u", zumbadorFreq);
   notificarEstado(linea);
 }
 
@@ -234,6 +350,8 @@ void evaluarAlarma() {
     Serial.printf("Alarma T1 %s (%.1f °C, umbral %.1f °C)\n",
       nueva ? "ACTIVADA" : "desactivada", t1.valor, t1.umbral);
     publicarEventoAlarma(nueva);
+    if (nueva) sonidoAlarma();                                // v0.1.2
+    else if (t1.alarmaHabilitada && t1.valido) sonidoNormal();  // solo si de verdad bajó la temperatura
   }
 }
 
@@ -320,6 +438,30 @@ void ordenAlarma(char *args) {
   evaluarAlarma();
 }
 
+void ordenSonido(const char *arg) {
+  // CTRL_SOUND,<0|1>
+  if (!arg || (strcmp(arg, "0") != 0 && strcmp(arg, "1") != 0)) { notificarEstado("ERROR,CTRL_SOUND"); return; }
+  sonidoActivo = (arg[0] == '1');
+  if (!sonidoActivo && sonidoEnCurso && !sonidoImprimirFreq) { zumbadorTono(0); sonidoEnCurso = false; }
+  guardarConfiguracionSonido();
+  char linea[32];
+  snprintf(linea, sizeof(linea), "CFG,CTRL_SOUND,%u", sonidoActivo ? 1 : 0);
+  notificarEstado(linea);
+}
+
+void ordenFrecuencia(const char *arg) {
+  // BUZZ_FREQ,<Hz>
+  float f = 0;
+  if (!leerDecimal(arg, f) || f < ZUMBADOR_FREQ_MIN || f > ZUMBADOR_FREQ_MAX) { notificarEstado("ERROR,CTRL_BUZZ"); return; }
+  zumbadorFreq = (uint16_t)lroundf(f);
+  guardarConfiguracionSonido();
+  char linea[32];
+  snprintf(linea, sizeof(linea), "CFG,CTRL_BUZZ,%u", zumbadorFreq);
+  notificarEstado(linea);
+  const PasoSonido p[] = { {zumbadorFreq, 300} };   // Para oír cómo queda
+  sonidoIniciar(p, 1);
+}
+
 void imprimirInfo() {
   Serial.println("----- Módulo Control -----");
   Serial.printf("Firmware v%s · BLE \"%s\" %s\n", FW_VERSION, nombreBle, deviceConnected ? "conectado" : "sin conexión");
@@ -328,6 +470,7 @@ void imprimirInfo() {
   Serial.printf("Alarma T1: %s · umbral %.1f °C · histéresis %.1f °C · %s\n",
     t1.alarmaHabilitada ? "habilitada" : "deshabilitada", t1.umbral, ALARMA_HISTERESIS,
     t1.alarmaActiva ? "ACTIVA" : "inactiva");
+  Serial.printf("Zumbador (GPIO%u): sonido %s · %u Hz\n", PIN_ZUMBADOR, sonidoActivo ? "activado" : "desactivado", zumbadorFreq);
 }
 
 void procesarOrden() {
@@ -356,6 +499,13 @@ void procesarOrden() {
     publicarConfiguracion();
   } else if (strncmp(comando, "CTRL_ALARM,", 11) == 0) {
     ordenAlarma(comando + 11);
+  } else if (strncmp(comando, "CTRL_SOUND,", 11) == 0) {
+    ordenSonido(comando + 11);
+  } else if (strncmp(comando, "BUZZ_FREQ,", 10) == 0) {
+    ordenFrecuencia(comando + 10);
+  } else if (strcmp(comando, "BUZZ_TEST") == 0) {
+    Serial.println("BUZZ> barrido 2000-5000 Hz: apunta la frecuencia que suene más fuerte");
+    sonidoBarrido();
   } else if (strcmp(comando, "INFO") == 0) {
     imprimirInfo();
   } else if (strcmp(comando, "LIGHTCFG_GET") == 0) {
@@ -448,11 +598,14 @@ void setup() {
 
   ledColor(0, 0, 0);
   cargarConfiguracion();
+  ledcAttach(PIN_ZUMBADOR, zumbadorFreq, 10);   // v0.1.2
+  zumbadorTono(0);
   buscarSensor();
   if (t1Encontrado) ds18b20.requestTemperaturesByAddress(direccionT1);
   ultimaPeticionMs = millis();
   iniciarBLE();
   imprimirInfo();
+  sonidoArranque();
 }
 
 void loop() {
@@ -465,5 +618,7 @@ void loop() {
   }
   gestionarSensor();
   actualizarLed();
+  gestionarAvisoAlarma();   // v0.1.2
+  sonidoActualizar();
   delay(5);
 }

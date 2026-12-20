@@ -93,6 +93,17 @@ ADICIÓN v1.7.0 — IDENTIFICACIÓN DE MÓDULOS
     MODULE,LTR_SEC_V1       Módulo Seguridad    (reservado)
   Todos usan el mismo servicio y las tres características DATA, CONTROL y STATE (la app exige las tres).
 
+ADICIÓN CTRL v0.1.2 — ZUMBADOR (sin cambios en la app todavía)
+  Órdenes CONTROL:
+    CTRL_SOUND,<0|1>      desactiva/activa el sonido de alarma (NVS, por defecto 1)
+    BUZZ_FREQ,<Hz>        frecuencia del zumbador, 1000-6000 Hz (NVS, por defecto 3500)
+    BUZZ_TEST             barrido 2000-5000 Hz para elegir la frecuencia (informa por el monitor serie)
+  Notificaciones STATE (también tras GET / GET_CONFIG):
+    CFG,CTRL_SOUND,<0|1>
+    CFG,CTRL_BUZZ,<Hz>
+    ERROR,CTRL_SOUND · ERROR,CTRL_BUZZ
+  La app v1.8.0 ignora estas CFG sin error.
+
 ADICIÓN v1.8.0 — NOMBRE BLE CON CÓDIGO (NAV v1.0.0, CTRL v0.1.1)
   El nombre anunciado lleva al final los 4 últimos dígitos hexadecimales de la MAC Bluetooth:
     «Módulo Navegación 3A7F», «Módulo Control 91C2».

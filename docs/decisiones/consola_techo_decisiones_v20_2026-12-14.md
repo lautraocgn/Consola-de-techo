@@ -2321,6 +2321,7 @@ Contacto, luces del vehículo y puerta van en ENTRADAS_VEHICULO (las publica el 
 - **Falta una señal:** ACTIVO con el bit 3 o el bit 5 a 1 → «CRUISE ACTIVO» parpadea lento y el dato que falta va en rojo («SIN GPS» o rpm «--»). El parpadeo lo hace cada pantalla; no viaja por el bus.
 - **Faltan las dos:** CRUC pasa a FALLO con motivo 8.
 - El modo día/noche lo decide cada pantalla.
+- NAV solo muestra estos datos si el usuario lo activa en la app: `docs/app/Ajustes_Navegacion_Datos_Crucero.md` [aprobado 22/12].
 
 **Regla de diseño:** los mensajes de CRUC llevan todo lo que muestra la LCD propia del crucero, para que la versión sin LCD se pueda ver en la pantalla de NAV sin cambiar el protocolo [acordado 13/12].
 

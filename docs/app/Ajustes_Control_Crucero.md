@@ -71,20 +71,19 @@ Para mandos por resistencias, también los originales de otros vehículos.
 1. Rangos y pasos marcados «Por definir».
 2. Texto del aviso corto al entrar en Avanzado.
 3. Comandos BLE y margen mínimo entre botones aprendidos.
-4. Botón Set / ON-OFF del mando de 5 botones: cuál de las dos funciones va en la pulsación corta y cuál en la larga.
-5. Pull-up de la entrada del mando (apartado 5): valor propuesto, sin aprobar ni probar.
+4. Comprobar en el banco las tensiones del apartado 5.
 
 ## 5. Valores del mando de 5 botones
 
 Resistencias medidas por el usuario el 22/12/2026. Tensiones **calculadas** con 3,3 V, no medidas.
 
-| Botón | Resistencia | Con pull-up de 1 kΩ (actual) | Con pull-up de 2,2 kΩ (propuesto) |
+| Botón | Resistencia | Con pull-up de 1 kΩ (actual) | Con pull-up de 2,2 kΩ (aprobado) |
 |---|---:|---:|---:|
-| Set / ON-OFF | 47 Ω | 148 mV | 69 mV |
+| Set (corta) / ON-OFF (larga) | 47 Ω | 148 mV | 69 mV |
 | − | 680 Ω | 1336 mV | 779 mV |
 | + | 1,2 kΩ | 1800 mV | 1165 mV |
 | Res | 3,35 kΩ | 2541 mV | 1992 mV |
 | Cancel | 10 kΩ | 3000 mV | 2705 mV |
 
 El firmware v0.3 toma 2900 mV o más como «ningún botón pulsado»: con 1 kΩ, **Cancel no se detectaría**.
-Con 2,2 kΩ se separa del reposo, y el mando de 3 botones queda en 0, 300 y 1818 mV.
+Por eso el usuario aprobó el 22/12/2026 pasar a **2,2 kΩ**: Cancel se separa del reposo, y el mando de 3 botones queda en 0, 300 y 1818 mV.

@@ -14,22 +14,19 @@ Van en los ajustes de la pestaña **Navegación**, porque cambian la pantalla de
 | Ajuste | Opciones | Por defecto |
 |---|---|---|
 | Mostrar datos del control crucero | Activado / Desactivado | **Desactivado** |
-| Página «Crucero» | Casilla | Por definir |
-| Página «Viaje» | Casilla | Por definir |
-| Página «Uso» | Casilla | Por definir |
+| Submenú de páginas: «Crucero», «Viaje» y «Uso» | Una casilla por página | **Las tres marcadas** |
 
-Las tres casillas dependen del interruptor general.
+El submenú depende del interruptor general.
 
 ## 3. Reglas
 
-1. **Cuándo aparece:** la primera vez que NAV recibe por CAN el heartbeat de CRUC (0x640). NAV lo recuerda y la opción queda visible aunque se quite el contacto, que también apaga CRUC.
-2. **CRUC sin conexión:** la opción sigue visible e indica «no conectado».
-3. **Desactivado:** NAV no muestra nada del crucero, **tampoco sus fallos**.
-4. No hace falta cambiar el protocolo CAN.
+1. **Cuándo aparece:** solo mientras NAV detecta el crucero por CAN (heartbeat 0x640; ausente a los 3,5 s, apartado 40.9). Si no lo encuentra, la app **no muestra ninguna opción relacionada con ese módulo**. Como CRUC se alimenta por contacto, con el contacto quitado las opciones no se ven.
+2. **Los ajustes no se borran** cuando CRUC desaparece: al volver a detectarlo, todo queda como estaba. Por eso no hace falta una función para «olvidar» el módulo.
+3. **Cambio de página en NAV:** manteniendo pulsado **MODO** (800 ms), igual que hoy se cambia de estilo. Cada pulsación larga avanza un paso: Estilo 1 → Estilo 2 → Crucero → Viaje → Uso → Estilo 1. Las páginas no marcadas se saltan. La pulsación corta sigue cambiando día/noche.
+4. **Si CRUC desaparece** mientras se ve una de sus páginas, NAV vuelve al último estilo usado (PROPUESTA, por confirmar).
+5. **Desactivado:** NAV no muestra nada del crucero, **tampoco sus fallos**, y MODO funciona como hoy.
+6. No hace falta cambiar el protocolo CAN.
 
 ## 4. Pendiente
 
-1. Cómo se pasa de una página a otra en la pantalla de NAV y qué se ve en ella con CRUC sin conexión.
-2. Qué casillas salen marcadas al activar el interruptor general.
-3. Cómo hacer que NAV olvide el crucero si se desmonta del vehículo.
-4. Comandos BLE.
+1. Comandos BLE.

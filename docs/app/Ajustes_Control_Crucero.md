@@ -34,7 +34,7 @@ La señal de luces viene del módulo de señales (ADS1115, 0x49), presente siemp
 
 | Ajuste | Opciones | Por defecto |
 |---|---|---|
-| Tipo de mando | 3 botones / 5 botones / Personalizado (apartado 3) | 3 botones |
+| Tipo de mando | 5 botones / 3 botones / Personalizado (apartado 3) | 5 botones |
 | Pulsos por vuelta | Por definir | 1 (por confirmar midiendo la señal) |
 
 - Muestra en vivo el botón pulsado y las RPM, para comprobar el mando y comparar con el tablero.
@@ -71,3 +71,4 @@ Para mandos por resistencias, también los originales de otros vehículos.
 1. Rangos y pasos marcados «Por definir».
 2. Texto del aviso corto al entrar en Avanzado.
 3. Comandos BLE y margen mínimo entre botones aprendidos.
+4. Resistencias del mando de 5 botones: las medirá el usuario. Hacen falta para que el mando por defecto funcione sin aprendizaje; hoy el firmware lleva valores provisionales.

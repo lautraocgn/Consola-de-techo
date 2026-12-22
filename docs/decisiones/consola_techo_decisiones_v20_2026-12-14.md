@@ -4,7 +4,7 @@
 **Versión documental:** 20  
 **Fecha de actualización:** 14/12/2026  
 **Estado:** Documento de decisiones consolidado y guía operativa; los estados de verificación se especifican por función.  
-**Documento de origen:** v19 (29/11/2026). **Cambios de v20:** se añade el apartado 40 (PROPUESTA de protocolo CAN común, pendiente de aprobación) y se corrige la incoherencia del apartado 12.2 sobre los pines CAN. El resto del documento no se ha revisado en esta versión: las referencias de firmware y app de los apartados 1 y 39 son las de v19 (firmware actual del usuario: v0.9.8 ENTRADAS).  
+**Documento de origen:** v19 (29/11/2026). **Cambios de v20:** se añade el apartado 40 (PROPUESTA de protocolo CAN común, pendiente de aprobación) y se corrige la incoherencia del apartado 12.2 sobre los pines CAN. El resto del documento no se ha revisado en esta versión: las referencias de firmware y app de los apartados 1 y 39 son las de v19 (firmware actual del usuario: v0.9.8 ENTRADAS). **Ampliación del 22/12/2026:** mensajes de CRUC (40.8) completados según la pantalla aprobada del crucero; protocolo 0.3 (40.11).  
 **Documento de origen anterior:** v18 (28/11/2026), actualizado con los cambios y pruebas comunicados hasta el 29/11/2026.  
 **Criterio de vigencia:** Las secciones históricas conservan trazabilidad, pero las instrucciones operativas antiguas que contradigan las secciones 38–39 quedan superadas. La referencia de trabajo de firmware es v0.8.9 (`Consola_Techo_WROOM32E_v0_8_9_LUZ_AMBIENTE_GPIO1.ino`). El código Android en revisión corresponde a LTR Connect v1.5.3, con modificaciones locales aplicadas y confirmadas por el usuario en esta conversación; no se presupone que la versión instalada en el dispositivo coincida exactamente con la fuente sin comprobar su número de versión.
 
@@ -2178,7 +2178,7 @@ Principio [acordado 13/12]: **no hay módulo maestro**. El cliente puede comprar
 
 ### 40.4. Velocidad del bus
 
-**250 kbit/s [acordado 13/12].** Carga estimada con todos los módulos previstos y contacto dado: ~65 tramas/s ≈ 3,5 %. A 250 k el bus tolera mejor derivaciones largas y cableado de montaje que a 500 k.
+**250 kbit/s [acordado 13/12].** Carga estimada con todos los módulos previstos y contacto dado: ~72 tramas/s ≈ 4 % (con los mensajes de CRUC añadidos el 22/12). A 250 k el bus tolera mejor derivaciones largas y cableado de montaje que a 500 k.
 
 ### 40.5. Identificadores
 
@@ -2241,6 +2241,9 @@ Principio [acordado 13/12]: **no hay módulo maestro**. El cliente puede comprar
 | Ángulos (rumbo) | uint16 | 0,01 | ° (0–35999) |
 | Ángulos (inclinación) | int16 | 0,01 | ° |
 | Velocidad | uint16 | 0,01 | km/h |
+| Régimen del motor | uint16 | 1 | rpm |
+| Distancia recorrida | uint16 | 0,1 | km (si se pasa del máximo, se queda en 0xFFFE) |
+| Duración | uint16 | 1 | min (si se pasa del máximo, se queda en 0xFFFE) |
 | Tensión | uint16 | 1 | mV |
 | Corriente | uint16 | 1 | mA |
 | Porcentaje | uint8 | 1 | % (0–100) |
@@ -2266,12 +2269,60 @@ Contacto, luces del vehículo y puerta van en ENTRADAS_VEHICULO (las publica el 
 | ID | Nombre | Periodo | Contenido |
 |---|---|---|---|
 | 0x041 | CRUC_ALERTA | Evento, ×3 cada 20 ms | B0 código de alerta · B1 dato asociado · B7 contador |
-| 0x241 | CRUC_ESTADO | 100 ms | B0 **estado**: 0 OFF · 1 LISTO · 2 ACTIVO · 3 SUSPENDIDO · 4 FALLO · B1 motivo de la última suspensión/desactivación: 1 freno · 2 embrague · 3 mando · 4 velocidad fuera de rango · 5 fallo de actuador · 6 fallo de medida de velocidad · B2–3 **velocidad medida** · B4–5 **velocidad objetivo** (0xFFFF = sin consigna) · B6 bits: freno pisado, embrague pisado, fallo de actuador, fallo de velocidad · B7 contador |
+| 0x241 | CRUC_ESTADO | 100 ms | B0 **estado** · B1 **motivo** · B2–3 **velocidad medida** (0xFFFF = sin señal) · B4–5 **velocidad objetivo guardada** (0xFFFF = sin consigna) · B6 bits · B7 contador. Códigos y bits en las tablas de abajo |
 | 0x242 | CRUC_ACTUADOR | 200 ms | B0 posición del actuador % · B1–2 corriente del puente H (mA) · B3 **código de fallo del actuador**: 0 ninguno · 1 sobrecorriente · 2 circuito abierto · 3 no alcanza la posición · 4 sobretemperatura del puente H · B4–6 reservado · B7 contador |
+| 0x243 | CRUC_RPM **(nuevo)** | 200 ms | B0–1 **rpm medidas** (0xFFFF = sin señal) · B2–3 **rpm objetivo guardadas** (0xFFFF = sin consigna) · B4 **barras de GPS** de la LCD, 0–3 (0 = sin posición válida, 0xFF = módulo sin GPS) · B5–6 reservado · B7 contador |
 | 0x341–0x343 | Reservados para GPS | 1 s | Si CRUC lleva GPS: posición, velocidad/rumbo/altitud y hora UTC |
+| 0x344 | CRUC_VIAJE **(nuevo)** | 1 s | Página 2 de la LCD: B0–1 distancia · B2–3 velocidad media · B4–5 tiempo en movimiento · B6–7 tiempo en marcha. Sin contador |
+| 0x345 | CRUC_USO **(nuevo)** | 1 s | Página 3 de la LCD: B0–1 tiempo con crucero · B2–3 distancia con crucero · B4–5 rpm máximas · B6–7 velocidad máxima. Sin contador |
 | 0x640 | HEARTBEAT | 1 s | 40.9 |
 
-**Regla de diseño:** CRUC_ESTADO y CRUC_ACTUADOR llevan todo lo que muestra la LCD propia del crucero, para que la versión sin LCD se pueda ver en la pantalla de NAV sin cambiar el protocolo [acordado 13/12].
+**Ampliación del 22/12/2026 (PROPUESTA, protocolo 0.3).** La pantalla del crucero ya está decidida (18/12/2026) y muestra datos que la versión del 14/12 no llevaba: método activo, rpm, falta de señal, coche parado y las páginas 2 y 3. No cambia ningún ID, posición ni valor anterior. 0x344 y 0x345 usan los 8 bytes para datos; si CRUC se cuelga, se detecta por el contador de 0x241.
+
+**CRUC_ESTADO B0, estado:**
+
+| Valor | Estado | Cómo se pinta (LCD del crucero y NAV) |
+|---:|---|---|
+| 0 | OFF | Crucero apagado |
+| 1 | LISTO | «LISTO» en ámbar |
+| 2 | ACTIVO | «ACTIVO» en verde. Incluye la fase de enganche del embrague del actuador |
+| 3 | SUSPENDIDO | **«LISTO» en ámbar** con el motivo (B1) centrado en gris, hasta volver a activar con Set o Res |
+| 4 | FALLO | «FALLO» en rojo con el motivo (B1) centrado en rojo |
+
+**CRUC_ESTADO B1, motivo de la última suspensión, desactivación o fallo:**
+
+| Valor | Motivo | Texto en pantalla |
+|---:|---|---|
+| 0 | Ninguno **(nuevo)** | — |
+| 1 | Freno | - FRENO - |
+| 2 | Embrague | - EMBRAGUE - |
+| 3 | Mando (botón Cancel) | - CANCEL - |
+| 4 | Velocidad fuera de rango | Por definir |
+| 5 | Fallo de actuador | Por definir |
+| 6 | Fallo de medida de velocidad | Por definir |
+| 7 | Pérdida de la señal de rpm, si el módulo está configurado para suspender **(nuevo)** | - SIN RPM - (por confirmar) |
+| 8 | Sin ninguna señal: ni velocidad ni rpm **(nuevo)** | - SIN SEÑAL - |
+
+**CRUC_ESTADO B6, bits:**
+
+| Bit | Significado con valor 1 |
+|---:|---|
+| 0 | Freno pisado |
+| 1 | Embrague pisado |
+| 2 | Fallo de actuador |
+| 3 | Fallo de velocidad: falta la señal de velocidad (GPS) |
+| 4 | **(nuevo)** Método activo: 0 = velocidad, 1 = rpm. Decide en qué lado va la palabra SET |
+| 5 | **(nuevo)** Falta la señal de rpm |
+| 6 | **(nuevo)** Coche parado: se dibuja el icono en lugar de la velocidad |
+| 7 | Reservado |
+
+**Cómo se deduce el resto de la página 1:**
+- **SET** solo aparece en ACTIVO, en el lado del método activo (bit 4). Las dos consignas se envían siempre, estén o no en uso, y se pintan en gris si el estado no es ACTIVO.
+- **Falta una señal:** ACTIVO con el bit 3 o el bit 5 a 1 → «CRUISE ACTIVO» parpadea lento y el dato que falta va en rojo («SIN GPS» o rpm «--»). El parpadeo lo hace cada pantalla; no viaja por el bus.
+- **Faltan las dos:** CRUC pasa a FALLO con motivo 8.
+- El modo día/noche lo decide cada pantalla.
+
+**Regla de diseño:** los mensajes de CRUC llevan todo lo que muestra la LCD propia del crucero, para que la versión sin LCD se pueda ver en la pantalla de NAV sin cambiar el protocolo [acordado 13/12].
 
 **Seguridad del crucero (requisito, no negociable):**
 - La desactivación por **freno o embrague se cablea directamente a CRUC** y, a ser posible, corta también por hardware la alimentación del actuador. **Nunca depende del CAN.**
@@ -2324,6 +2375,11 @@ Principio ya aprobado en 12.1: la pérdida de otro módulo no inutiliza las func
 - **Sube la mayor** con cambios que rompen: cambiar un ID, la posición, el tamaño o la escala de un campo, o el significado de un valor existente.
 - Reglas del receptor: ignora IDs que no conoce; ignora bits y bytes reservados; con **la misma mayor** usa los datos aunque la menor sea distinta; con **mayor distinta** ignora los datos de ese nodo (40.10).
 - Cada versión del protocolo se registra en este documento con fecha y cambios.
+
+| Versión | Fecha | Cambios | Módulos que hay que actualizar |
+|---|---|---|---|
+| 0.2 | 14/12/2026 | Apartado 40 inicial | — |
+| 0.3 | 22/12/2026 | CRUC (40.8): bits 4–6 de B6 y motivos 0, 7 y 8 en CRUC_ESTADO; mensajes nuevos CRUC_RPM (0x243), CRUC_VIAJE (0x344) y CRUC_USO (0x345). Escalas de rpm, distancia y duración (40.6) | Ninguno: todavía ningún firmware implementa el CAN |
 
 ### 40.12. Energía, adaptador de entradas y enlace con la app (resumen)
 
